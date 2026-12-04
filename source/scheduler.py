@@ -283,10 +283,11 @@ def poll_new_tasks():
 
                         kb = InlineKeyboardMarkup()
                         kb.add(InlineKeyboardButton(text="Открыть на клауде", url=card_url(item["board_id"], card_id)))
+                        new_comment_text = change_ping_on_tg(comment_text)
                         if inc_comments > 0:
                             send_log(
                                 "💬 Новые комментарии:" + "<br>\n"
-                                                          f"{inc_comments} в «{item['title']}»<br>\n{comment_text}",
+                                                          f"{inc_comments} в «{item['title']}»<br>\n{new_comment_text}",
                                 board_id=item['board_id'],
                                 tag_ids=item.get('tag_ids', []),
                                 reply_markup=kb,
@@ -390,11 +391,12 @@ def poll_new_tasks():
                                 f"Due: {duedat_str}<br>\n"
                                 f"Description: <br>\n<blockquote expandable>{item['description'] or '—'}</blockquote>"
                             )
+                            user_msg_new = change_ping_on_tg(user_msg)
                             kb.add(
                                 InlineKeyboardButton(text="Открыть на клауде", url=card_url(item["board_id"], card_id)))
                             send_message_limited(
                                 tg_id,
-                                user_msg,
+                                user_msg_new,
                                 reply_markup=kb,
                             )
 
@@ -403,12 +405,12 @@ def poll_new_tasks():
                     kb = InlineKeyboardMarkup()
                     kb.add(InlineKeyboardButton(text="Открыть на клауде", url=card_url(item["board_id"], card_id)))
                     send_log(
-                        f"🆕 <b>Новая задача</b>: {item['title']}<br>\n"
+                        change_ping_on_tg(f"🆕 <b>Новая задача</b>: {item['title']}<br>\n"
                         f"Labels: {''.join(f'[{_to_hashtag(lab)}]' for lab in item['labels']) or '—'}<br>\n"
                         f"Board: {item['board_title']}<br>\n"
                         f"Column: {item['stack_title']}<br>\n"
                         f"Due: {item['duedate'] or '—'}<br>\n"
-                        f"Description: <br>\n<blockquote expandable>{item['description'] or '—'}</blockquote>",
+                        f"Description: <br>\n<blockquote expandable>{item['description'] or '—'}</blockquote>"),
                         board_id=item['board_id'],
                         tag_ids=item.get('tag_ids', []),
                         reply_markup=kb,
@@ -453,8 +455,9 @@ def poll_new_tasks():
                             else:
                                 nd = str(nd)
                             changes[i] = f"Due: `{od or '—'}` → `{nd or '—'}`"
+                    new_changes = change_ping_on_tg(f"✏️ <b>Изменения в карточке</b> «{item['title']}»:<br>\n" + "<br>\n".join(changes))
                     send_log(
-                        f"✏️ <b>Изменения в карточке</b> «{item['title']}»:<br>\n" + "<br>\n".join(changes),
+                        new_changes,
                         board_id=item['board_id'],
                         tag_ids=item.get('tag_ids', []),
                         reply_markup=kb,

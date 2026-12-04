@@ -44,7 +44,7 @@ def change_ping_on_nextcloud(message):
         if tg_id is not None:
             cloud_user = get_login_by_tg_id(tg_id)
             if tg_user is not None:
-                mapping[tg_user] = cloud_user
+                mapping[tg_user] = f"@{cloud_user}"
 
     return re.sub(r'(?<!\w)@([a-zA-Z0-9_]+)', lambda match: mapping.get(match.group(1), match.group(0)), text)
 
@@ -295,8 +295,8 @@ def reply_comments(message):
                 or get_login_by_tg_id(message.from_user.id))
     token = get_nc_token(message.from_user.id)
     header = {'OCS-APIRequest': 'true', 'Content-Type': 'application/json', 'Accept': 'application/json'}
-    message_new_text = change_ping_on_nextcloud(message.text)
-    comment = post(f"{OCS_BASE_URL}/deck/api/v1.0/cards/{card_id}/comments", headers=header, auth=(username, token), json={"message":message.text, "parentId": None})
+    message_new_text = change_ping_on_nextcloud(message)
+    comment = post(f"{OCS_BASE_URL}/deck/api/v1.0/cards/{card_id}/comments", headers=header, auth=(username, token), json={"message":message_new_text, "parentId": None})
     if comment.status_code == 404:
         return
     comment.raise_for_status()
