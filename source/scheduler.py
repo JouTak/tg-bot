@@ -76,16 +76,17 @@ def change_description(old_description, new_description):
     if hunk:
         hunks.append(hunk)
 
-    result = []
+    added_quotes = []
+    removed_quotes = []
     for old_start, old_end, new_start, new_end in hunks:
         removed = '\n'.join(old_parts[old_start:old_end])
         added = '\n'.join(new_parts[new_start:new_end])
-        if removed.strip():
-            result.append(f"<blockquote expandable>{user_block_q(removed)}<cite>удалено</cite></blockquote>")
         if added.strip():
-            result.append(f"<blockquote expandable>{user_block_q(added)}<cite>добавлено</cite></blockquote>")
+            added_quotes.append(f"<blockquote expandable>{user_block_q(added)}<cite>добавлено</cite></blockquote>")
+        if removed.strip():
+            removed_quotes.append(f"<blockquote expandable>{user_block_q(removed)}<cite>удалено</cite></blockquote>")
 
-    return '<br>\n'.join(result)
+    return '<br>\n'.join(added_quotes + removed_quotes)
 
 
 def _should_notify(card_id: int) -> bool:
