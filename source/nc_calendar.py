@@ -1,7 +1,7 @@
 from source.config import WEB_CALDAV_URL, USERNAME, PASSWORD, COOLDOWN_TUESDAY, COOLDOWN_SUNDAY, COOLDOWN_DEFAULT, \
     POLL_INTERVAL, WEB_APP_URL, UPDATE_INTERVAL, TIMEZONE, CALDAV_USERNAME, CALDAV_PASSWORD, CALDAV_COOLDOWNS
 from source.connections.sender import send_message_limited
-from source.escaping import sanitize, user_block, escape_html
+from source.escaping import sanitize, deck_markdown, escape_html
 from source.db.repos.users import (
     NEXTCLOUD_FIELD_MISSING, get_tg_id_by_email, get_timezone,
     get_user_credentials_from_db,
@@ -102,14 +102,14 @@ def msg_design_from_button(uid: str, teg_id: int, type_msg: int):
                         if type_msg == 2:
                             res += (f'📅 **СЕГОДНЯ СОБЫТИЕ В{WEEKDAY_RU.get(weekday, "ОПРЕДЕЛЕННЫЙ ДЕНЬ")}**<br>\n'
                                     f'{sanitize(summary)}<br>\n'
-                                    f'{user_block(description)}<br>\n\n'
+                                    f'{deck_markdown(description)}<br>\n\n'
                                     f'Локация: {sanitize(location)}<br>\n\n'
                                     f'Начало: {start_dt_str}<br>\n'
                                     f'Конец: {end_dt_str}<br>\n\n')
                         else:
                             res += (f'📅 **СОБЫТИЕ В{WEEKDAY_RU.get(weekday, "ОПРЕДЕЛЕННЫЙ ДЕНЬ")}<br>**\n'
                                     f'{sanitize(summary)}<br>\n'
-                                    f'{user_block(description)}<br>\n\n'
+                                    f'{deck_markdown(description)}<br>\n\n'
                                     f'Локация: {sanitize(location)}<br>\n\n'
                                     f'Начало: {start_dt_str}<br>\n'
                                     f'Конец: {end_dt_str}<br>\n\n')
@@ -368,7 +368,7 @@ def get_calendar(teg_id, cooldown=6, all_events=False):
 
                         res += (f'📅 **СОБЫТИЕ В{WEEKDAY_RU.get(start_dt.weekday(), "ОПРЕДЕЛЕННЫЙ ДЕНЬ")}**<br>\n'
                                 f'{sanitize(summary)}<br>\n'
-                                f'{user_block(description)}<br>\n\n'                                
+                                f'{deck_markdown(description)}<br>\n\n'
                                 f'Локация: {sanitize(location)}<br>\n\n'
                                 f'Начало: {start_dt_str}<br>\n'
                                 f'Конец: {end_dt_str}<br>\n\n')
@@ -765,7 +765,7 @@ def poll_events():
                                 continue
 
                             res = (f'📅 **СЕГОДНЯ СОБЫТИЕ В{WEEKDAY_RU.get(start_dt.weekday(), "ОПРЕДЕЛЕННЫЙ ДЕНЬ")}**<br>\n'
-                                   f'{sanitize(summary)}<br>\n{user_block(description)}<br>\n\n'
+                                   f'{sanitize(summary)}<br>\n{deck_markdown(description)}<br>\n\n'
                                    f'Локация: {sanitize(location)}<br>\n\n'
                                    f'Начало: {_format_event_time(start_dt)}<br>\n'
                                    f'Конец: {_format_event_time(end_dt)}<br>\n\n')
