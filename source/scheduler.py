@@ -3,7 +3,6 @@ import re
 import difflib
 import traceback
 from datetime import datetime, timezone, timedelta
-from collections import Counter
 from telebot.types import InlineKeyboardMarkup, InlineKeyboardButton
 
 from source.config import POLL_INTERVAL, EXCLUDED_CARD_IDS, ARCHIVE_AFTER_DAYS
@@ -36,68 +35,42 @@ def format_to_timezone(dt: datetime, tz) -> str:
 
 def change_description(old_description, new_description):
     """
-    Анализирует изменения описания карточки.
-    Выявляет:
-    - добавленные пункты
-    - удалённые пункты
-    - изменённые чекбоксы
-
-    Возвращает текст различий для уведомления.
+    Показывает изменённые строки описания в цитатах.
+    Блоки кода сравниваются целиком, чтобы сохранить язык и отступы.
     """
-    result_txt = ''
-    add_text = ''
-    remove_text = ''
-    change_text = ''
-    split_pattern = (
-        r'(?:(?<=[.!?])(?<!\d.)\s+|\n)(?=[А-ЯA-Z0-9])'
-        r'|[\s\n]{2,}'
-        r'|[\r\n]+(?=\s*[-*+]\s+\[)'
-    )
-    old_desc = re.split(split_pattern, old_description.strip())
-    old_desc = [s.strip() for s in old_desc if s.strip()]
-
-    new_desc = re.split(split_pattern, new_description.strip())
-    new_desc = [s.strip() for s in new_desc if s.strip()]
-    checkbox_pattern = re.compile(r'^\s*[-*+]\s+\[([ xX])\]\s+(.*)')
-
-    def is_checkbox(text):
-        return checkbox_pattern.match(text) is not None
-
-    diff = list(difflib.ndiff(old_desc, new_desc))
-    count_checkbox = Counter()
-
-    for checkbox in diff:
-        text = checkbox[2:]
-        if is_checkbox(text):
-            count_checkbox[text[6:]] += 1
-
-    for d in diff:
-        if d[2:].lstrip() == '':
-            continue
-        if d.startswith("+ "):
-            if is_checkbox(d[2:]) and count_checkbox[d[8:]] >= 2:
-                change_text += f"<i>& {escape_html(d[4:].lstrip())}</i><br>\n"
-            elif is_checkbox(d[2:]):
-                add_text += f"<b>+ {escape_html(d[4:].lstrip())}</b><br>\n"
+    def parts(description):
+        result = []
+        code = []
+        for line in str(description or '').splitlines(keepends=True):
+            if code:
+                code.append(line)
+                if line.strip() == '```':
+                    result.append(''.join(code))
+                    code = []
+            elif line.lstrip().startswith('```'):
+                code = [line]
             else:
-                add_text += f"<b>{escape_html(d[2:].lstrip())}</b><br>\n"
-        elif d.startswith("- "):
-            if is_checkbox(d[2:]) and count_checkbox[d[8:]] == 1:
-                remove_text += f"<s>- {escape_html(d[4:].lstrip())}</s><br>\n"
-            elif not (is_checkbox(d[2:])):
-                remove_text += f"<s>{escape_html(d[2:].lstrip())}</s><br>\n"
+                result.append(line)
+        if code:
+            result.append(''.join(code))
+        return result
 
-    if len(add_text) > 0:
-        if add_text[-1] == '\n': add_text = add_text[:-1]
-        result_txt += f"<blockquote expandable>{add_text}</blockquote>\n"
-    if len(change_text) > 0:
-        if change_text[-1] == '\n': change_text = change_text[:-1]
-        result_txt += f"<blockquote expandable>{change_text}</blockquote>\n"
-    if len(remove_text) > 0:
-        if remove_text[-1] == '\n': remove_text = remove_text[:-1]
-        result_txt += f"<blockquote expandable>{remove_text}</blockquote>\n"
+    old_parts = parts(old_description)
+    new_parts = parts(new_description)
+    result = []
+    diff = difflib.SequenceMatcher(a=old_parts, b=new_parts, autojunk=False)
 
-    return result_txt
+    for tag, old_start, old_end, new_start, new_end in diff.get_opcodes():
+        if tag in ('replace', 'delete'):
+            removed = ''.join(old_parts[old_start:old_end]).rstrip('\r\n')
+            if removed:
+                result.append(f"Удалено:<br>\n<blockquote expandable>{user_block_q(removed, line_breaks=True)}</blockquote>")
+        if tag in ('replace', 'insert'):
+            added = ''.join(new_parts[new_start:new_end]).rstrip('\r\n')
+            if added:
+                result.append(f"Добавлено:<br>\n<blockquote expandable>{user_block_q(added, line_breaks=True)}</blockquote>")
+
+    return '<br>\n'.join(result)
 
 
 def _should_notify(card_id: int) -> bool:
@@ -203,10 +176,10 @@ def poll_new_tasks():
                     if od != nd:
                         changes.append([saved['duedate'], item['duedate']])
                     if saved['title'] != item['title']:
-                        changes.append(f"Заголовок: <code>{code_text(saved['title'])}</code> → <code>{code_text(item['title'])}</code>")
+                        changes.append(f"Заголовок: {sanitize(saved['title'])} → {sanitize(item['title'])}")
                     if saved['description'] != item['description']:
                         text = change_description(saved['description'], item['description'])
-                        changes.append(f"Описание изменилось: \n{text}")
+                        changes.append(f"Описание изменилось:<br>\n{text}")
 
                     if changes or (etag_old is None) or (etag_new is None) or need_mig_update:
                         changes_flag = True

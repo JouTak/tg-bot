@@ -16,7 +16,7 @@ from source.config import COMMIT_HASH, WEB_APP_URL, OCS_BASE_URL, HEADERS
 from requests import post
 
 from source.nc_calendar import get_calendar
-from source.escaping import sanitize, user_block
+from source.escaping import sanitize, deck_markdown
 from source.scheduler import format_to_timezone
 from source.db.repos.users import get_timezone
 
@@ -114,7 +114,7 @@ def show_user_cards(message):
             f"Board: {sanitize(t['board_title'])}<br>\n"
             f"Column: {sanitize(t['stack_title'])}<br>\n"
             f"Due: {format_to_timezone(t['duedate'], get_timezone(chat_id)) if t.get('duedate') else '—'}<br>\n"
-            f"{user_block(t['description']) or '—'}"
+            f"{deck_markdown(t['description']) or '—'}"
         )
         send_message_limited(chat_id, msg, reply_markup=kb)
 

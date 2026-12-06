@@ -11,7 +11,7 @@
 import html
 import re
 
-_FENCE_RE = re.compile(r"```[\w-]*\n(?P<body>.*?)```", re.S)
+_FENCE_RE = re.compile(r"```(?P<lang>[\w+.#-]*)[ \t]*\r?\n(?P<body>.*?)```", re.S)
 _PLACEHOLDER_RE = re.compile(r"\x00(\d+)\x00")
 
 
@@ -33,15 +33,22 @@ def code_text(text) -> str:
     return html.escape(str(text if text is not None else ""), quote=False)
 
 
-def _blocks(text, esc):
+def _blocks(text, esc, line_breaks=False):
     parts = []
 
     def repl(m):
-        parts.append("<pre>" + code_text(m.group("body")) + "</pre>")
+        body = code_text(m.group("body"))
+        lang = m.group("lang")
+        if lang:
+            parts.append(f'<pre><code class="language-{lang}">{body}</code></pre>')
+        else:
+            parts.append("<pre>" + body + "</pre>")
         return f"\x00{len(parts) - 1}\x00"
 
     s = _FENCE_RE.sub(repl, str(text if text is not None else ""))
     s = esc(s)
+    if line_breaks:
+        s = s.replace("\n", "<br>\n")
     return _PLACEHOLDER_RE.sub(lambda m: parts[int(m.group(1))], s)
 
 
@@ -50,6 +57,11 @@ def user_block(text) -> str:
     return _blocks(text, sanitize)
 
 
-def user_block_q(text) -> str:
+def deck_markdown(text) -> str:
+    """Описание Deck: сохраняем markdown, но экранируем HTML."""
+    return escape_html(text)
+
+
+def user_block_q(text, line_breaks=False) -> str:
     """Пользовательский блок внутри <blockquote>."""
-    return _blocks(text, escape_html)
+    return _blocks(text, escape_html, line_breaks=line_breaks)
