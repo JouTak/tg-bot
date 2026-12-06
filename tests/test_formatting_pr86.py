@@ -29,14 +29,33 @@ class FormattingPr86Tests(unittest.TestCase):
         old = 'same\n```python\n  x = 1\n    y = 2\n```\nsame again'
         new = 'same\n```python\n  x = 1\n    y = 3\n```\nsame again'
         result = change_description(old, new)
-        self.assertIn('Удалено:<br>\n<blockquote expandable>', result)
-        self.assertIn('Добавлено:<br>\n<blockquote expandable>', result)
+        self.assertIn('<cite>удалено</cite></blockquote>', result)
+        self.assertIn('<cite>добавлено</cite></blockquote>', result)
         self.assertIn('language-python', result)
         self.assertIn('  x = 1\n    y = 2\n', result)
         self.assertIn('  x = 1\n    y = 3\n', result)
         self.assertNotIn('same again', result)
         self.assertNotIn('<s>', result)
         self.assertNotIn('<b>', result)
+
+    def test_adjacent_additions_share_quote_and_credit(self):
+        old = '\n'
+        new = ('1. Текст перед кодом\n\n'
+               '```java\n  public void test() {\n    System.out.println("Hello");\n  }\n```\n'
+               'Текст после кода')
+        result = change_description(old, new)
+        self.assertEqual(result.count('<blockquote>'), 1)
+        self.assertIn('1. Текст перед кодом', result)
+        self.assertIn('<pre><code class="language-java">', result)
+        self.assertIn('Текст после кода', result)
+        self.assertTrue(result.endswith('<cite>добавлено</cite></blockquote>'))
+        self.assertNotIn('Добавлено:', result)
+
+    def test_unchanged_text_separates_quotes(self):
+        result = change_description('old one\ncontext\nold two',
+                                    'new one\ncontext\nnew two')
+        self.assertEqual(result.count('<cite>добавлено</cite>'), 2)
+        self.assertNotIn('context', result)
 
     def test_description_diff_keeps_line_breaks_and_checkbox_markers(self):
         result = change_description('before\n- [ ] first\n- [ ] second\nafter',

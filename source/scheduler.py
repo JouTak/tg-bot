@@ -57,18 +57,33 @@ def change_description(old_description, new_description):
 
     old_parts = parts(old_description)
     new_parts = parts(new_description)
-    result = []
     diff = difflib.SequenceMatcher(a=old_parts, b=new_parts, autojunk=False)
+    hunks = []
+    hunk = None
 
     for tag, old_start, old_end, new_start, new_end in diff.get_opcodes():
-        if tag in ('replace', 'delete'):
-            removed = ''.join(old_parts[old_start:old_end]).rstrip('\r\n')
-            if removed:
-                result.append(f"Удалено:<br>\n<blockquote expandable>{user_block_q(removed, line_breaks=True)}</blockquote>")
-        if tag in ('replace', 'insert'):
-            added = ''.join(new_parts[new_start:new_end]).rstrip('\r\n')
-            if added:
-                result.append(f"Добавлено:<br>\n<blockquote expandable>{user_block_q(added, line_breaks=True)}</blockquote>")
+        if tag == 'equal':
+            if hunk and all(not part.strip() for part in old_parts[old_start:old_end]):
+                hunk[1], hunk[3] = old_end, new_end
+            elif hunk:
+                hunks.append(hunk)
+                hunk = None
+        elif hunk:
+            hunk[1], hunk[3] = old_end, new_end
+        else:
+            hunk = [old_start, old_end, new_start, new_end]
+
+    if hunk:
+        hunks.append(hunk)
+
+    result = []
+    for old_start, old_end, new_start, new_end in hunks:
+        removed = ''.join(old_parts[old_start:old_end]).rstrip('\r\n')
+        added = ''.join(new_parts[new_start:new_end]).rstrip('\r\n')
+        if removed.strip():
+            result.append(f"<blockquote>{user_block_q(removed, line_breaks=True)}<cite>удалено</cite></blockquote>")
+        if added.strip():
+            result.append(f"<blockquote>{user_block_q(added, line_breaks=True)}<cite>добавлено</cite></blockquote>")
 
     return '<br>\n'.join(result)
 
