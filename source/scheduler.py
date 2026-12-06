@@ -41,18 +41,18 @@ def change_description(old_description, new_description):
     def parts(description):
         result = []
         code = []
-        for line in str(description or '').splitlines(keepends=True):
+        for line in str(description or '').splitlines():
             if code:
                 code.append(line)
                 if line.strip() == '```':
-                    result.append(''.join(code))
+                    result.append('\n'.join(code))
                     code = []
             elif line.lstrip().startswith('```'):
                 code = [line]
             else:
                 result.append(line)
         if code:
-            result.append(''.join(code))
+            result.append('\n'.join(code))
         return result
 
     old_parts = parts(old_description)
@@ -78,12 +78,12 @@ def change_description(old_description, new_description):
 
     result = []
     for old_start, old_end, new_start, new_end in hunks:
-        removed = ''.join(old_parts[old_start:old_end]).rstrip('\r\n')
-        added = ''.join(new_parts[new_start:new_end]).rstrip('\r\n')
+        removed = '\n'.join(old_parts[old_start:old_end])
+        added = '\n'.join(new_parts[new_start:new_end])
         if removed.strip():
-            result.append(f"<blockquote>{user_block_q(removed, line_breaks=True)}<cite>удалено</cite></blockquote>")
+            result.append(f"<blockquote expandable>{user_block_q(removed)}<cite>удалено</cite></blockquote>")
         if added.strip():
-            result.append(f"<blockquote>{user_block_q(added, line_breaks=True)}<cite>добавлено</cite></blockquote>")
+            result.append(f"<blockquote expandable>{user_block_q(added)}<cite>добавлено</cite></blockquote>")
 
     return '<br>\n'.join(result)
 

@@ -11,6 +11,8 @@
 import html
 import re
 
+import mistune
+
 _FENCE_RE = re.compile(r"```(?P<lang>[\w+.#-]*)[ \t]*\r?\n(?P<body>.*?)```", re.S)
 _PLACEHOLDER_RE = re.compile(r"\x00(\d+)\x00")
 
@@ -62,6 +64,36 @@ def deck_markdown(text) -> str:
     return escape_html(text)
 
 
-def user_block_q(text, line_breaks=False) -> str:
-    """Пользовательский блок внутри <blockquote>."""
-    return _blocks(text, escape_html, line_breaks=line_breaks)
+class _QuoteRenderer(mistune.HTMLRenderer):
+    def block_quote(self, text):
+        return text
+
+    def linebreak(self):
+        return '<br>\n'
+
+    def softbreak(self):
+        return '<br>\n'
+
+    def image(self, text, url, title=None):
+        return text
+
+
+def _task_item(renderer, text, checked=False):
+    checkbox = '<input type="checkbox"' + (' checked' if checked else '') + '>'
+    if text.startswith('<p>'):
+        text = text.replace('<p>', '<p>' + checkbox, 1)
+    else:
+        text = checkbox + text
+    return '<li>' + text + '</li>\n'
+
+
+_quote_markdown = mistune.create_markdown(
+    renderer=_QuoteRenderer(escape=True), hard_wrap=True,
+    plugins=['task_lists', 'strikethrough']
+)
+_quote_markdown.renderer.register('task_list_item', _task_item)
+
+
+def user_block_q(text) -> str:
+    """Преобразует Markdown пользователя в Rich HTML внутри <blockquote>."""
+    return _quote_markdown(str(text if text is not None else '')).strip()
