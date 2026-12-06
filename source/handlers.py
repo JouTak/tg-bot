@@ -20,11 +20,34 @@ from source.connections.nextcloud_api import fetch_user_tasks, get_board_title
 from source.config import COMMIT_HASH, WEB_APP_URL, OCS_BASE_URL, HEADERS
 
 from requests import post
-
+import re
 from source.nc_calendar import get_calendar
 
 def _parse_id_list(raw: str):
     return [int(value.strip()) for value in raw.split(",") if value.strip()]
+
+def change_ping_on_nextcloud(message):
+    text = message.text
+    find_swap = re.findall(r'(?<!\w)@([a-zA-Z0-9_]+)', text)
+    mapping = dict()
+    tg_users = dict()
+    for entity in message.entities or []:
+        if entity.type == 'text_mention':
+            username = entity.user.username
+            tg_id = entity.user.id
+
+            if username:
+                tg_users[username.lower()] = tg_id
+
+    for tg_user in find_swap:
+        tg_id = tg_users.get(tg_user.lower())
+        if tg_id is not None:
+            cloud_user = get_login_by_tg_id(tg_id)
+            if tg_user is not None:
+                mapping[tg_user] = f"@{cloud_user}"
+
+    return re.sub(r'(?<!\w)@([a-zA-Z0-9_]+)', lambda match: mapping.get(match.group(1), match.group(0)), text)
+
 
 @bot.message_handler(commands=['start'])
 def start_handler(message):
@@ -272,7 +295,8 @@ def reply_comments(message):
                 or get_login_by_tg_id(message.from_user.id))
     token = get_nc_token(message.from_user.id)
     header = {'OCS-APIRequest': 'true', 'Content-Type': 'application/json', 'Accept': 'application/json'}
-    comment = post(f"{OCS_BASE_URL}/deck/api/v1.0/cards/{card_id}/comments", headers=header, auth=(username, token), json={"message":message.text, "parentId": None})
+    message_new_text = change_ping_on_nextcloud(message)
+    comment = post(f"{OCS_BASE_URL}/deck/api/v1.0/cards/{card_id}/comments", headers=header, auth=(username, token), json={"message":message_new_text, "parentId": None})
     if comment.status_code == 404:
         return
     comment.raise_for_status()
