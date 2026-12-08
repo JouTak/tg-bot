@@ -72,7 +72,7 @@ CREATE TABLE IF NOT EXISTS task_labels (
   COLLATE=utf8mb4_unicode_ci;
 
 CREATE TABLE IF NOT EXISTS chat_configs (
-    id                 INT UNSIGNED NOT NULL AUTO_INCREMENT,
+    id                 BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,
     chat_id            INT          NOT NULL,
     enabled            BOOLEAN      NOT NULL DEFAULT TRUE,
     mode               VARCHAR(20)  NOT NULL DEFAULT 'boards',

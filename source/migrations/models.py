@@ -95,7 +95,7 @@ class DeadlineReminder(Base):
 
     task = relationship("Task", back_populates="reminders")
 
-class BoardLogTopic(Base):
+class BoardLogTopic(Base): #не имеет смысла можно удалить, но пусть по будет
     __tablename__ = "board_log_topics"
 
     board_id = Column(Integer, primary_key=True)

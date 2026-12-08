@@ -44,19 +44,13 @@ def create_chat_config(
     target_board_id: Optional[int] = None,
     tags: Optional[Dict[str, int]] = None,
     board_blacklist: Optional[Iterable[int]] = None,
-    known_tag_ids: Optional[Iterable[int]] = None,
     default_topic_id: Optional[int] = None,
-    target_board_ids: Optional[Iterable[int]] = None,
 ) -> Dict[str, Any]:
     if mode not in {"boards", "tags"}:
         raise ValueError("mode должен быть 'boards' или 'tags'")
     meta = {}
-    if known_tag_ids is not None:
-        meta["known_tag_ids"] = sorted({int(tag_id) for tag_id in known_tag_ids})
     if default_topic_id is not None:
         meta["default_topic_id"] = int(default_topic_id)
-    if target_board_ids is not None:
-        meta["target_board_ids"] = sorted({int(board_id) for board_id in target_board_ids})
 
     with get_session() as session:
         config = session.execute(
@@ -67,7 +61,7 @@ def create_chat_config(
             session.add(config)
         config.enabled = bool(enabled)
         config.mode = mode
-        config.target_board_id = target_board_id
+        config.target_board_id = int(target_board_id) if target_board_id is not None else None
         config.tags = {str(k): int(v) for k, v in (tags or {}).items()}
         config.board_blacklist = sorted({int(v) for v in (board_blacklist or [])})
         config.meta = meta
@@ -118,20 +112,14 @@ def set_chat_mode(chat_id: int, mode: str) -> bool:
 
 
 def set_target_board(chat_id: int, board_id: Optional[int]) -> bool:
-    return update_chat_config(chat_id, target_board_id=board_id) is not None
-
-
-def set_target_boards(chat_id: int, board_ids: Iterable[int]) -> bool:
-    """Задаёт одну или несколько (обычно не более двух) досок для режима tags."""
     config = get_chat_config(chat_id)
     if config is None:
         return False
     meta = config["meta"]
-    meta["target_board_ids"] = sorted({int(board_id) for board_id in board_ids})
-    ids = meta["target_board_ids"]
+    meta.pop("target_board_ids", None)
     return update_chat_config(
         chat_id,
-        target_board_id=ids[0] if len(ids) == 1 else None,
+        target_board_id=int(board_id) if board_id is not None else None,
         meta=meta,
     ) is not None
 
@@ -197,70 +185,49 @@ def remove_board_from_blacklist(chat_id: int, board_id: int) -> bool:
     blocked.discard(int(board_id))
     return set_board_blacklist(chat_id, blocked)
 
-
-def set_known_tag_ids(chat_id: int, tag_ids: Iterable[int]) -> bool:
-    config = get_chat_config(chat_id)
-    if config is None:
-        return False
-    meta = config["meta"]
-    meta["known_tag_ids"] = sorted({int(tag_id) for tag_id in tag_ids})
-    return update_chat_config(chat_id, meta=meta) is not None
-
-
-def initialize_known_tags_from_db(chat_id: int) -> bool:
-    """Фиксирует текущий набор ID меток из задач БД как известный для беседы."""
-    from source.db.repos.tasks import get_all_tag_ids
-    return set_known_tag_ids(chat_id, get_all_tag_ids())
-
-
-def _resolve_topic(config: Dict[str, Any], board_id: int, tag_ids: Iterable[int], board_topic: Optional[int]):
-    """Возвращает (разрешено, topic_id, причина)."""
+def _resolve_topics(config: Dict[str, Any], board_id: int, tag_ids: Iterable[int], board_topic: Optional[int]):
+    """Возвращает (разрешено, список topic_id, причина)."""
     if int(board_id) in {int(v) for v in config["board_blacklist"]}:
-        return False, None, "board_blacklisted"
+        return False, [], "board_blacklisted"
 
     if config["mode"] == "boards":
-        known_values = config["meta"].get("known_tag_ids")
-        if known_values is not None:
-            known = {int(v) for v in known_values}
-            if any(int(tag_id) not in known for tag_id in tag_ids):
-                return False, None, "unknown_tag"
         default_topic = config["meta"].get("default_topic_id")
-        return True, board_topic if board_topic is not None else default_topic, "boards"
+        return True, [board_topic if board_topic is not None else default_topic], "boards"
 
     if config["mode"] == "tags":
-        target_boards = config["meta"].get("target_board_ids")
-        if target_boards is None:
-            target_boards = [config["target_board_id"]] if config["target_board_id"] is not None else []
-        if int(board_id) not in {int(v) for v in target_boards}:
-            return False, None, "wrong_board"
+        target_board_id = config.get("target_board_id")
+        if target_board_id is None or int(board_id) != int(target_board_id):
+            return False, [], "wrong_board"
         mapping = config["tags"]
+        matched_topics: List[int] = []
         for tag_id in tag_ids:
             topic_id = mapping.get(str(int(tag_id)))
             if topic_id is not None:
-                return True, int(topic_id), "mapped_tag"
-        return True, config["meta"].get("default_topic_id"), "unmapped_tag"
+                resolved_topic_id = int(topic_id)
+                if resolved_topic_id not in matched_topics:
+                    matched_topics.append(resolved_topic_id)
+        if matched_topics:
+            return True, matched_topics, "mapped_tag"
+        return True, [config["meta"].get("default_topic_id")], "unmapped_tag"
 
-    return False, None, "invalid_mode"
+    return False, [], "invalid_mode"
 
 
 def resolve_task_chats(board_id: int, tag_ids: Optional[Iterable[int]] = None) -> List[Dict[str, Any]]:
     """Список получателей и topic_id для конкретной карточки."""
     from source.config import BOT_LOG_TOPIC_ID, FORUM_CHAT_ID
-    from source.db.repos.boards import get_message_thread_id
 
     tags = [int(v) for v in (tag_ids or [])]
     result = []
     for config in get_enabled_chat_configs():
         board_topic = None
         if config["mode"] == "boards":
-            if int(config["chat_id"]) == int(FORUM_CHAT_ID):
-                board_topic = get_message_thread_id(board_id)
-            else:
-                board_topic = (config["meta"].get("board_topics") or {}).get(str(int(board_id)))
-        allowed, topic_id, reason = _resolve_topic(config, board_id, tags, board_topic)
+            board_topic = (config["meta"].get("board_topics") or {}).get(str(int(board_id)))
+        allowed, topic_ids, reason = _resolve_topics(config, board_id, tags, board_topic)
         if not allowed:
             continue
-        if topic_id is None and int(config["chat_id"]) == int(FORUM_CHAT_ID):
-            topic_id = BOT_LOG_TOPIC_ID
-        result.append({"chat_id": config["chat_id"], "topic_id": topic_id, "reason": reason})
+        for topic_id in topic_ids:
+            if topic_id is None and int(config["chat_id"]) == int(FORUM_CHAT_ID):
+                topic_id = BOT_LOG_TOPIC_ID
+            result.append({"chat_id": config["chat_id"], "topic_id": topic_id, "reason": reason})
     return result
