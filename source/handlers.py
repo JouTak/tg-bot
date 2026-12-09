@@ -6,7 +6,12 @@ from source.connections.sender import send_message_limited
 from source.db.repos.users import (
     get_login_by_tg_id, get_auth_login_by_tg_id, save_login_to_db, save_login_token,
     delete_login_token, get_token, get_nc_token, get_email_by_tg_id,
-    save_timezone, clear_timezone_override,
+    save_timezone, clear_timezone_override, check_admin_by_tg_id
+)
+from source.db.repos.chats_config import (
+    create_chat_config, delete_chat_config, get_chat_config,
+    set_chat_mode, set_chat_enabled, set_tag_topic,
+    set_board_blacklist, set_default_topic, set_board_topic, set_target_board
 )
 from source.db.repos.tasks import save_task_to_db, get_tasks_from_users, save_task_comment, get_task_stat, upsert_task_stats
 from source.db.repos.boards import save_board_topic
@@ -20,6 +25,8 @@ from source.escaping import sanitize, deck_markdown
 from source.scheduler import format_to_timezone
 from source.db.repos.users import get_timezone
 
+def _parse_id_list(raw: str):
+    return [int(value.strip()) for value in raw.split(",") if value.strip()]
 
 @bot.message_handler(commands=['start'])
 def start_handler(message):
@@ -202,6 +209,10 @@ def whereami(m):
     Показывает chat_id и message_thread_id.
     Используется для настройки.
     """
+    is_admin = check_admin_by_tg_id(m.from_user.id)
+    if not is_admin:
+        return
+
     send_message_limited(
         m.chat.id,
         f"Ты находишься в чате с chat_id = {m.chat.id}\n"
@@ -210,12 +221,16 @@ def whereami(m):
     )
 
 
-@bot.message_handler(commands=['setboardtopic'])
+'''@bot.message_handler(commands=['setboardtopic'])
 def set_board_topic_handler(message):
     """
     Привязывает Telegram-топик к доске Nextcloud.
     Нужно для отправки логов в правильную тему.
     """
+    is_admin = check_admin_by_tg_id(message.from_user.id)
+    if not is_admin:
+        return
+
     chat_id = message.chat.id
     if message.chat.type != 'supergroup':
         send_message_limited(chat_id, "Эта команда работает только в группах с топиками.")
@@ -241,7 +256,7 @@ def set_board_topic_handler(message):
     save_board_topic(board_id, thread_id)
     send_message_limited(chat_id, f"Этот топик (ID {thread_id}) привязан к доске {board_title} (ID: {board_id})",
                          message_thread_id=message.message_thread_id)
-
+'''
 
 @bot.message_handler(func=lambda msg: bool(getattr(msg, "text", "")) and not msg.text.startswith('/') and msg.reply_to_message and msg.chat.type != "private" and msg.reply_to_message.from_user.id == bot.get_me().id)
 def reply_comments(message):
@@ -316,4 +331,137 @@ def timezone_handler(message):
     except LookupError:
         send_message_limited(chat_id, "Сначала зарегистрируйтесь командой /register.")
 
+@bot.message_handler(commands=['init'], func=lambda msg: msg.chat.type != "private" and msg.text.startswith('/'))
+def init_group(message):
+    is_admin = check_admin_by_tg_id(message.from_user.id)
+    if not is_admin:
+        return
 
+    parts = (message.text or "").split()
+    mode = parts[1].lower() if len(parts) > 1 else "boards"
+    if mode not in {"boards", "tags"}:
+        send_message_limited(message.chat.id, "Использование: /init boards|tags")
+        return
+
+    # Топик, из которого вызвана команда, автоматически становится общим.
+    default_topic_id = getattr(message, "message_thread_id", None)
+    existing_config = get_chat_config(message.chat.id)
+
+    if existing_config is None:
+        create_chat_config(
+            message.chat.id,
+            mode=mode,
+            default_topic_id=default_topic_id,
+        )
+    else:
+        set_chat_mode(message.chat.id, mode)
+        set_chat_enabled(message.chat.id, True)
+        set_default_topic(message.chat.id, default_topic_id)
+
+    default_topic_text = (
+        f"Общий топик: текущий (ID {default_topic_id})."
+        if default_topic_id is not None
+        else "Общий топик: основная тема группы."
+    )
+    response = (
+        f"Беседа зарегистрирована. Режим: <b>{mode}</b>.\n"
+        f"{default_topic_text}"
+    )
+    send_message_limited(
+        message.chat.id,
+        response,
+        message_thread_id=default_topic_id,
+    )
+
+
+@bot.message_handler(commands=["settagboard"], func=lambda msg: msg.chat.type != "private" and msg.text.startswith('/'))
+def chat_boards_handler(message):
+    is_admin = check_admin_by_tg_id(message.from_user.id)
+    if not is_admin:
+        return
+    parts = (message.text or "").split()
+    default_topic_id = getattr(message, "message_thread_id", None)
+    if len(parts) != 2:
+        send_message_limited(message.chat.id, "Использование: /settagboard <board_id>",
+                             message_thread_id=default_topic_id)
+        return
+    try:
+        board_id = int(parts[1])
+    except ValueError:
+        send_message_limited(message.chat.id, "board_id должен быть числом.", message_thread_id=default_topic_id)
+        return
+    if not set_target_board(message.chat.id, board_id):
+        send_message_limited(message.chat.id, "Сначала зарегистрируйте беседу: /init boards|tags",
+                             message_thread_id=default_topic_id)
+        return
+    send_message_limited(message.chat.id, f"Для режима tags установлена доска: {board_id}.",
+                         message_thread_id=default_topic_id)
+
+@bot.message_handler(commands=["settagtopic"], func=lambda msg: msg.chat.type != "private" and msg.text.startswith('/'))
+def chat_tag_handler(message):
+    is_admin = check_admin_by_tg_id(message.from_user.id)
+    if not is_admin:
+        return
+    parts = (message.text or "").split()
+    thread_id = getattr(message, "message_thread_id", None)
+    if len(parts) != 2 or thread_id is None:
+        send_message_limited(message.chat.id, "Вызовите /chattag <tag_id> внутри нужного топика.", message_thread_id=thread_id)
+        return
+    try:
+        tag_id = int(parts[1])
+    except ValueError:
+        send_message_limited(message.chat.id, "tag_id должен быть числом.", message_thread_id=thread_id)
+        return
+    if not set_tag_topic(message.chat.id, tag_id, thread_id):
+        send_message_limited(message.chat.id, "Сначала зарегистрируйте беседу: /init boards|tags", message_thread_id=thread_id)
+        return
+    send_message_limited(message.chat.id, f"Тег {tag_id} привязан к этому топику.", message_thread_id=thread_id)
+
+@bot.message_handler(commands=["setboardtopic"], func=lambda msg: msg.chat.type != "private" and msg.text.startswith('/'))
+def chat_board_topic_handler(message):
+    is_admin = check_admin_by_tg_id(message.from_user.id)
+    if not is_admin:
+        return
+    parts = (message.text or "").split()
+    thread_id = getattr(message, "message_thread_id", None)
+    if len(parts) != 2 or thread_id is None:
+        send_message_limited(message.chat.id, "Вызовите /chatboardtopic <board_id> внутри нужного топика.", message_thread_id=thread_id)
+        return
+    try:
+        board_id = int(parts[1])
+    except ValueError:
+        send_message_limited(message.chat.id, "board_id должен быть числом.", message_thread_id=thread_id)
+        return
+    if not set_board_topic(message.chat.id, board_id, thread_id):
+        send_message_limited(message.chat.id, "Сначала зарегистрируйте беседу: /init boards|tags", message_thread_id=thread_id)
+        return
+    send_message_limited(message.chat.id, f"Доска {board_id} привязана к этому топику.", message_thread_id=thread_id)
+
+@bot.message_handler(commands=["setboardblacklist"], func=lambda msg: msg.chat.type != "private" and msg.text.startswith('/'))
+def chat_blacklist_handler(message):
+    is_admin = check_admin_by_tg_id(message.from_user.id)
+    if not is_admin:
+        return
+    parts = (message.text or "").split(maxsplit=1)
+    thread_id = getattr(message, "message_thread_id", None)
+    try:
+        board_ids = _parse_id_list(parts[1]) if len(parts) == 2 else []
+    except ValueError:
+        send_message_limited(message.chat.id, "Использование: /chatblacklist <board_id>[,<board_id>]", message_thread_id=thread_id)
+        return
+    if not set_board_blacklist(message.chat.id, board_ids):
+        send_message_limited(message.chat.id, "Сначала зарегистрируйте беседу: /init boards|tags", message_thread_id=thread_id)
+        return
+    send_message_limited(message.chat.id, "Blacklist досок обновлён: " + (", ".join(map(str, board_ids)) or "пусто"), message_thread_id=thread_id)
+
+@bot.message_handler(commands=["chatdisable", "chatenable"], func=lambda msg: msg.chat.type != "private" and msg.text.startswith('/'))
+def chat_enabled_handler(message):
+    is_admin = check_admin_by_tg_id(message.from_user.id)
+    if not is_admin:
+        return
+    enabled = (message.text or "").split()[0].split("@", 1)[0].lstrip("/") == "chatenable"
+    thread_id = getattr(message, "message_thread_id", None)
+    if not set_chat_enabled(message.chat.id, enabled):
+        send_message_limited(message.chat.id, "Сначала зарегистрируйте беседу: /init boards|tags", message_thread_id=thread_id)
+        return
+    send_message_limited(message.chat.id, "Уведомления для беседы " + ("включены." if enabled else "отключены."), message_thread_id=thread_id)
