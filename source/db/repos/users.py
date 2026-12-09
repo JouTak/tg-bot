@@ -39,6 +39,12 @@ def get_login_by_tg_id(tg_id: int) -> Optional[str]:
         user = session.get(User, tg_id)
         return user.nc_login if user else None
 
+def get_tg_id_by_login(nc_login: str) -> Optional[str]:
+    """Возвращает tg_id пользователя"""
+    with get_session() as session:
+        user = session.get(User, nc_login)
+        return user.tg_id if user else None
+
 
 def get_auth_login_by_tg_id(tg_id: int) -> Optional[str]:
     """Возвращает сохранённый логин для аутентификации в Nextcloud."""

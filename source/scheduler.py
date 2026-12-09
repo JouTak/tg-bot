@@ -9,7 +9,7 @@ from telebot.types import InlineKeyboardMarkup, InlineKeyboardButton
 from source.config import POLL_INTERVAL, EXCLUDED_CARD_IDS, ARCHIVE_AFTER_DAYS
 from source.connections.sender import send_message_limited
 from source.connections.nextcloud_api import fetch_all_tasks, in_done_stack, archive_card, get_url_attachment
-from source.db.repos.users import get_user_map, get_timezone, get_auth_login_by_tg_id
+from source.db.repos.users import get_user_map, get_timezone, get_tg_id_by_login
 from source.db.repos.tasks import (
     get_saved_tasks, save_task_to_db, update_task_in_db,
     get_task_assignees, save_task_assignee, delete_task_assignee,
@@ -37,10 +37,9 @@ def change_ping_on_tg(text):
     find_swap = re.findall(r'(?<!\w)@([a-zA-Z0-9_]+)', text)
     mapping = dict()
     for cloud_user in find_swap:
-        tg_id = get_auth_login_by_tg_id(cloud_user)
+        tg_id = get_tg_id_by_login(cloud_user)
         if tg_id is not None:
             mapping[cloud_user] = f"<a href='tg://user?id={tg_id}'>{cloud_user}</a>"
-
     return re.sub(r'(?<!\w)@([a-zA-Z0-9_]+)', lambda match: mapping.get(match.group(1), match.group(0)), text)
 
 
@@ -259,7 +258,7 @@ def poll_new_tasks():
                                 save_task_attachment(card_id, file_id)
 
                             url_text = ' | '.join(url_attachment)
-
+                        comment_text = ''
                         if inc_comments != 0:
                             comments_data = item.get('comments_data') or []
                             id_to_info_map = {comm['comment_id']: {'author': comm['author'], 'message': comm['message']} for comm in comments_data}
