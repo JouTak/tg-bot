@@ -1,18 +1,26 @@
 from source.config import WEB_CALDAV_URL, USERNAME, PASSWORD, COOLDOWN_TUESDAY, COOLDOWN_SUNDAY, COOLDOWN_DEFAULT, \
     POLL_INTERVAL, WEB_APP_URL, UPDATE_INTERVAL, TIMEZONE, CALDAV_USERNAME, CALDAV_PASSWORD, CALDAV_COOLDOWNS
 from source.connections.sender import send_message_limited
+from source.escaping import sanitize, deck_markdown, escape_html
 from source.db.repos.users import (
     NEXTCLOUD_FIELD_MISSING, get_tg_id_by_email, get_timezone,
     get_user_credentials_from_db,
     update_nextcloud_profile,
 )
 from source.app_logging import logger
+from source.caldav_rsvp import (
+    attendee_status as _attendee_status,
+    localize_ical_property as _localize_ical_property,
+    select_response_component,
+    set_attendee_partstat,
+)
 from source.db.repos.caldav_calendar import (
     get_events_from_db, save_event_sends, delete_event_sends, get_id_by_name,
 )
 from telebot.types import InlineKeyboardMarkup, InlineKeyboardButton
 
 from caldav import DAVClient, error
+from caldav.elements import dav
 from icalendar import Calendar, vText
 from datetime import datetime, timedelta, timezone, time, date
 
@@ -25,22 +33,6 @@ try:
     TEAM_TZ = ZoneInfo(TIMEZONE)
 except Exception:
     TEAM_TZ = timezone(timedelta(hours=3))
-
-
-def _localize_ical_property(prop, target_timezone):
-    """Разрешает aware, TZID, floating и all-day значения для получателя."""
-    if prop is None:
-        return None
-    value = prop.dt
-    if not isinstance(value, datetime):
-        return value
-    if value.tzinfo is not None:
-        return value.astimezone(target_timezone)
-    source_tzid = prop.params.get("TZID")
-    if source_tzid:
-        value = value.replace(tzinfo=ZoneInfo(str(source_tzid)))
-        return value.astimezone(target_timezone)
-    return value.replace(tzinfo=target_timezone)
 
 
 def _as_datetime(value, target_timezone):
@@ -61,69 +53,6 @@ def _local_window(target_timezone, days):
     today = datetime.now(timezone.utc).astimezone(target_timezone).date()
     start = datetime.combine(today, time.min, target_timezone)
     return start, start + timedelta(days=days)
-
-
-def _ical_value_key(prop):
-    if prop is None:
-        return None
-    value = _localize_ical_property(prop, timezone.utc)
-    if isinstance(value, datetime):
-        return 'datetime', value.astimezone(timezone.utc)
-    if isinstance(value, date):
-        return 'date', value
-    return 'value', str(value)
-
-
-def _find_event_component(ical, event_uid, recurrence_id=None):
-    recurrence_key = _ical_value_key(recurrence_id)
-    for component in ical.walk('VEVENT'):
-        if str(component.get('UID')) != event_uid:
-            continue
-        component_recurrence = component.get('RECURRENCE-ID')
-        if recurrence_id is None and component_recurrence is None:
-            return component
-        if recurrence_key == _ical_value_key(component_recurrence):
-            return component
-    return None
-
-
-def _remove_duplicate_occurrences(
-        ical, event_uid, recurrence_id, keep_component):
-    if recurrence_id is None:
-        return 0
-
-    recurrence_key = _ical_value_key(recurrence_id)
-    original_count = len(ical.subcomponents)
-    ical.subcomponents = [
-        component for component in ical.subcomponents
-        if component is keep_component
-        or getattr(component, 'name', None) != 'VEVENT'
-        or str(component.get('UID')) != event_uid
-        or _ical_value_key(component.get('RECURRENCE-ID')) != recurrence_key
-    ]
-    return original_count - len(ical.subcomponents)
-
-
-def _normalize_recurrence_id(component, master_component):
-    recurrence_id = component.get('RECURRENCE-ID')
-    master_start = master_component.get('DTSTART') if master_component else None
-    if recurrence_id is None or master_start is None:
-        return
-
-    recurrence_value = recurrence_id.dt
-    master_value = master_start.dt
-    parameters = {}
-    if isinstance(recurrence_value, datetime) and isinstance(master_value, datetime):
-        recurrence_instant = _localize_ical_property(recurrence_id, timezone.utc)
-        if master_value.tzinfo is not None:
-            recurrence_value = recurrence_instant.astimezone(master_value.tzinfo)
-        else:
-            recurrence_value = recurrence_instant.astimezone(TEAM_TZ).replace(tzinfo=None)
-        if master_start.params.get('TZID'):
-            parameters['TZID'] = str(master_start.params['TZID'])
-
-    component.pop('RECURRENCE-ID')
-    component.add('RECURRENCE-ID', recurrence_value, parameters=parameters)
 
 
 PARSTAT_RU = {
@@ -172,16 +101,16 @@ def msg_design_from_button(uid: str, teg_id: int, type_msg: int):
 
                         if type_msg == 2:
                             res += (f'📅 **СЕГОДНЯ СОБЫТИЕ В{WEEKDAY_RU.get(weekday, "ОПРЕДЕЛЕННЫЙ ДЕНЬ")}**<br>\n'
-                                    f'{summary}<br>\n'
-                                    f'{description}<br>\n\n'
-                                    f'Локация: {location}<br>\n\n'
+                                    f'{sanitize(summary)}<br>\n'
+                                    f'{deck_markdown(description)}<br>\n\n'
+                                    f'Локация: {sanitize(location)}<br>\n\n'
                                     f'Начало: {start_dt_str}<br>\n'
                                     f'Конец: {end_dt_str}<br>\n\n')
                         else:
                             res += (f'📅 **СОБЫТИЕ В{WEEKDAY_RU.get(weekday, "ОПРЕДЕЛЕННЫЙ ДЕНЬ")}<br>**\n'
-                                    f'{summary}<br>\n'
-                                    f'{description}<br>\n\n'
-                                    f'Локация: {location}<br>\n\n'
+                                    f'{sanitize(summary)}<br>\n'
+                                    f'{deck_markdown(description)}<br>\n\n'
+                                    f'Локация: {sanitize(location)}<br>\n\n'
                                     f'Начало: {start_dt_str}<br>\n'
                                     f'Конец: {end_dt_str}<br>\n\n')
 
@@ -194,11 +123,11 @@ def msg_design_from_button(uid: str, teg_id: int, type_msg: int):
                                 tg_id = get_tg_id_by_email(email)
 
                                 if a['role'] == "ORGANIZER" and tg_id is not None:
-                                    res += f"Организатор: <a href='tg://user?id={tg_id}'>{name}</a><br>\n"
+                                    res += f"Организатор: <a href='tg://user?id={tg_id}'>{sanitize(name)}</a><br>\n"
                                     break
 
                                 elif a['role'] == "ORGANIZER" and tg_id is None:
-                                    res += f"Организатор: {name}<br>\n"
+                                    res += f"Организатор: {sanitize(name)}<br>\n"
                                     break
 
                             res += "👥 Участники:<br>\n<blockquote expandable>\n"
@@ -208,7 +137,7 @@ def msg_design_from_button(uid: str, teg_id: int, type_msg: int):
                                 tg_id = get_tg_id_by_email(email)
                                 if a['role'] != "ORGANIZER" and tg_id is not None and tg_id == teg_id:
                                     status = a['status']
-                                    res += f"<a href='tg://user?id={tg_id}'>{name}</a> — {PARSTAT_RU.get(a['status'], 'Неизвестно')}<br>\n"
+                                    res += f"<a href='tg://user?id={tg_id}'>{escape_html(name)}</a> — {PARSTAT_RU.get(a['status'], 'Неизвестно')}<br>\n"
                                     break
 
                             for a in attendees:
@@ -216,10 +145,10 @@ def msg_design_from_button(uid: str, teg_id: int, type_msg: int):
                                 name = a.get('name')
                                 tg_id = get_tg_id_by_email(email)
                                 if a['role'] != "ORGANIZER" and tg_id is not None and tg_id != teg_id:
-                                    res += f"<a href='tg://user?id={tg_id}'>{name}</a> — {PARSTAT_RU.get(a['status'], 'Неизвестно')}<br>\n"
+                                    res += f"<a href='tg://user?id={tg_id}'>{escape_html(name)}</a> — {PARSTAT_RU.get(a['status'], 'Неизвестно')}<br>\n"
 
                                 elif a['role'] != "ORGANIZER" and tg_id is None:
-                                    res += f"{name} — {PARSTAT_RU.get(a['status'], 'Неизвестно')}<br>\n"
+                                    res += f"{escape_html(name)} — {PARSTAT_RU.get(a['status'], 'Неизвестно')}<br>\n"
 
                             if res[-1] == '\n': res = res[:-1]
                             res += '</blockquote>'
@@ -438,9 +367,9 @@ def get_calendar(teg_id, cooldown=6, all_events=False):
                         end_dt_str = _format_event_time(end_dt)
 
                         res += (f'📅 **СОБЫТИЕ В{WEEKDAY_RU.get(start_dt.weekday(), "ОПРЕДЕЛЕННЫЙ ДЕНЬ")}**<br>\n'
-                                f'{summary}<br>\n'
-                                f'{description}<br>\n\n'                                
-                                f'Локация: {location}<br>\n\n'
+                                f'{sanitize(summary)}<br>\n'
+                                f'{deck_markdown(description)}<br>\n\n'
+                                f'Локация: {sanitize(location)}<br>\n\n'
                                 f'Начало: {start_dt_str}<br>\n'
                                 f'Конец: {end_dt_str}<br>\n\n')
 
@@ -453,11 +382,11 @@ def get_calendar(teg_id, cooldown=6, all_events=False):
                                 tg_id = get_tg_id_by_email(email)
 
                                 if a['role'] == "ORGANIZER" and tg_id is not None:
-                                    res += f"Организатор: <a href='tg://user?id={tg_id}'>{name}</a><br>\n"
+                                    res += f"Организатор: <a href='tg://user?id={tg_id}'>{sanitize(name)}</a><br>\n"
                                     break
 
                                 elif a['role'] == "ORGANIZER" and tg_id is None:
-                                    res += f"Организатор: {name}<br>\n"
+                                    res += f"Организатор: {sanitize(name)}<br>\n"
                                     break
 
                             res += "👥 Участники:<br>\n<blockquote expandable>\n"
@@ -467,7 +396,7 @@ def get_calendar(teg_id, cooldown=6, all_events=False):
                                 name = a.get('name')
                                 tg_id = get_tg_id_by_email(email)
                                 if a['role'] != "ORGANIZER" and tg_id is not None and teg_id == tg_id:
-                                    res += f"<a href='tg://user?id={tg_id}'>{name}</a> — {PARSTAT_RU.get(a['status'], 'Неизвестно')}<br>\n"
+                                    res += f"<a href='tg://user?id={tg_id}'>{escape_html(name)}</a> — {PARSTAT_RU.get(a['status'], 'Неизвестно')}<br>\n"
                                     break
 
                             for a in attendees:
@@ -475,10 +404,10 @@ def get_calendar(teg_id, cooldown=6, all_events=False):
                                 name = a.get('name')
                                 tg_id = get_tg_id_by_email(email)
                                 if a['role'] != "ORGANIZER" and tg_id is not None and teg_id != tg_id:
-                                    res += f"<a href='tg://user?id={tg_id}'>{name}</a> — {PARSTAT_RU.get(a['status'], 'Неизвестно')}<br>\n"
+                                    res += f"<a href='tg://user?id={tg_id}'>{escape_html(name)}</a> — {PARSTAT_RU.get(a['status'], 'Неизвестно')}<br>\n"
 
                                 elif a['role'] != "ORGANIZER" and tg_id is None:
-                                    res += f"{name} — {PARSTAT_RU.get(a['status'], 'Неизвестно')}<br>\n"
+                                    res += f"{escape_html(name)} — {PARSTAT_RU.get(a['status'], 'Неизвестно')}<br>\n"
 
                             if res[-1] == '\n': res = res[:-1]
                             res += '</blockquote>'
@@ -536,17 +465,12 @@ def get_calendar(teg_id, cooldown=6, all_events=False):
 
 
 def update_event_partstat(event_uid: str, user_email: str, new_status: str) -> bool:
-    """
-        event_uid: UID события
-        user_email: Email участника
-        new_status: 'ACCEPTED', 'DECLINED', 'TENTATIVE'
-    """
     try:
         start = datetime.now(TEAM_TZ)
         end = start + timedelta(days=6)
 
         new_status = new_status.upper()
-        if new_status not in ['ACCEPTED', 'DECLINED', 'TENTATIVE']:
+        if new_status not in ('ACCEPTED', 'DECLINED', 'TENTATIVE'):
             logger.error(f"Неверный статус: {new_status}")
             return False
 
@@ -558,6 +482,7 @@ def update_event_partstat(event_uid: str, user_email: str, new_status: str) -> b
         nc_auth_login, nc_token = credentials
         client = DAVClient(WEB_CALDAV_URL, username=nc_auth_login, password=nc_token)
         principal = client.principal()
+        normalized_email = user_email.strip().lower()
 
         target_event = None
         target_calendar = None
@@ -571,79 +496,99 @@ def update_event_partstat(event_uid: str, user_email: str, new_status: str) -> b
             try:
                 events = calendar.date_search(start=start, end=end, expand=True)
                 for event in events:
-                    ical = event.icalendar_instance
-                    for component in ical.walk('VEVENT'):
+                    for component in event.icalendar_instance.walk('VEVENT'):
                         if str(component.get('UID')) == event_uid:
                             target_event = event
                             target_calendar = calendar
                             target_component = component
                             logger.info(f"Событие найдено в календаре '{calendar.name}'")
                             break
-                    if target_event: break
+                    if target_event:
+                        break
             except Exception as e:
                 logger.debug(f"Пропуск календаря {calendar.name}: {e}")
                 continue
-            if target_event: break
+            if target_event:
+                break
 
         if not target_event:
             logger.error(f"Не удалось найти событие {event_uid} у пользователя {user_email}")
             return False
 
-        raw_event = target_calendar.event_by_uid(event_uid)
+        raw_events = target_calendar.search(
+            event=True, uid=event_uid, props=[dav.GetEtag()]
+        )
+        raw_event = next((
+            event for event in raw_events
+            if any(
+                str(candidate.get('UID')) == event_uid
+                for candidate in event.icalendar_instance.walk('VEVENT')
+            )
+        ), None)
+        if raw_event is None:
+            logger.error(f"Не удалось прочитать исходное событие {event_uid}")
+            return False
+        etag = raw_event.get_property(dav.GetEtag(), use_cached=True)
+        if not etag or str(etag).startswith('W/'):
+            logger.error(f"Событие {event_uid} не содержит strong ETag")
+            return False
+
         raw_ical = raw_event.icalendar_instance
         recurrence_id = target_component.get('RECURRENCE-ID')
-        component = _find_event_component(raw_ical, event_uid, recurrence_id)
-
-        if component is None and recurrence_id is not None:
-            master_component = _find_event_component(raw_ical, event_uid)
-            component = target_component.copy()
-            _normalize_recurrence_id(component, master_component)
-            raw_ical.add_component(component)
-
+        component, response_scope = select_response_component(
+            raw_ical, event_uid, recurrence_id
+        )
         if component is None:
             logger.error(f"Не удалось найти исходный компонент события {event_uid}")
             return False
-
-        removed_duplicates = _remove_duplicate_occurrences(
-            raw_ical, event_uid, recurrence_id, component
+        logger.info(
+            f"CALDAV: RSVP {event_uid} обновляется в scope={response_scope}"
         )
-        if removed_duplicates:
-            logger.info(
-                f"Удалено дублей occurrence для события {event_uid}: {removed_duplicates}"
-            )
 
-        attendees = component.get('ATTENDEE')
-        if not attendees:
-            logger.error(f"У события {event_uid} нет списка ATTENDEE.")
+        status = _attendee_status(component, normalized_email)
+        if status is None:
+            logger.error(f"Участник {user_email} не найден в событии {event_uid}")
             return False
-        if not isinstance(attendees, list):
-            attendees = [attendees]
+        if status == new_status:
+            return True
 
-        updated = False
-        normalized_email = user_email.strip().lower()
-        for attendee in attendees:
-            attendee_email = str(attendee).strip().lower().removeprefix('mailto:')
-            if attendee_email == normalized_email:
-                attendee.params['PARTSTAT'] = [vText(new_status)]
-                attendee.params['RSVP'] = [vText('FALSE')]
-                updated = True
-                break
+        if not set_attendee_partstat(component, normalized_email, new_status):
+            logger.error(f"Участник {user_email} не найден в событии {event_uid}")
+            return False
 
-        if updated:
-            raw_event.icalendar_instance = raw_ical
-            try:
-                raw_event.save()
+        headers = {
+            'Content-Type': 'text/calendar; charset="utf-8"',
+            'If-Match': str(etag),
+        }
+        try:
+            response = client.put(raw_event.url, raw_ical.to_ical(), headers)
+            if response.status in (201, 204):
                 logger.info(f"Статус '{new_status}' успешно обновлен для {user_email}")
                 return True
-            except Exception as e:
-                logger.error(f"Ошибка сохранения: {e}")
+            logger.warning(f"CALDAV: PUT RSVP {event_uid}: HTTP {response.status}")
+            if response.status not in (412, 500, 502, 503, 504):
                 return False
-        else:
-            logger.error(f"Участник {user_email} не найден в списке ATTENDEE.")
-            return False
+        except Exception as e:
+            logger.warning(f"CALDAV: не удалось подтвердить PUT RSVP {event_uid}: {e}")
+
+        try:
+            latest = client.request(raw_event.url, 'GET')
+            if latest.status == 200:
+                latest_ical = Calendar.from_ical(latest.raw)
+                latest_component, _ = select_response_component(
+                    latest_ical, event_uid, recurrence_id
+                )
+                if _attendee_status(latest_component, normalized_email) == new_status:
+                    logger.info(f"CALDAV: RSVP {event_uid} подтвержден после ошибки PUT")
+                    return True
+        except Exception as e:
+            logger.warning(f"CALDAV: не удалось проверить RSVP {event_uid}: {e}")
+
+        logger.error(f"CALDAV: результат обновления RSVP {event_uid} не подтвержден")
+        return False
 
     except Exception as e:
-        logger.exception(f"Критический сбой функции: {e}")
+        logger.exception(f"Критический сбой функции update_event_partstat: {e}")
         return False
 
 
@@ -820,8 +765,8 @@ def poll_events():
                                 continue
 
                             res = (f'📅 **СЕГОДНЯ СОБЫТИЕ В{WEEKDAY_RU.get(start_dt.weekday(), "ОПРЕДЕЛЕННЫЙ ДЕНЬ")}**<br>\n'
-                                   f'{summary}\n{description}<br>\n\n'
-                                   f'Локация: {location}<br>\n\n'
+                                   f'{sanitize(summary)}<br>\n{deck_markdown(description)}<br>\n\n'
+                                   f'Локация: {sanitize(location)}<br>\n\n'
                                    f'Начало: {_format_event_time(start_dt)}<br>\n'
                                    f'Конец: {_format_event_time(end_dt)}<br>\n\n')
 
@@ -831,9 +776,9 @@ def poll_events():
                                 name = participant.get('name')
                                 if participant['role'] == "ORGANIZER":
                                     if participant_id is not None:
-                                        res += f"Организатор: <a href='tg://user?id={participant_id}'>{name}</a><br>\n"
+                                        res += f"Организатор: <a href='tg://user?id={participant_id}'>{sanitize(name)}</a><br>\n"
                                     else:
-                                        res += f"Организатор: {name}<br>\n"
+                                        res += f"Организатор: {sanitize(name)}<br>\n"
                                     break
 
                             res += "👥 Участники:<br>\n<blockquote expandable>\n"
@@ -849,14 +794,14 @@ def poll_events():
                                 status = PARSTAT_RU.get(participant['status'], 'Неизвестно')
 
                                 if participant_id == teg_id and participant['status'] == "ACCEPTED":
-                                    res = f"Напоминаю, что созвон **{summary}** в **{_format_event_time(start_dt)}**!"
+                                    res = f"Напоминаю, что созвон **{sanitize(summary)}** в **{_format_event_time(start_dt)}**!"
                                     second_send = True
                                     break
 
                                 if participant_id is not None:
-                                    res += f"<a href='tg://user?id={participant_id}'>{name}</a> — {status}<br>\n"
+                                    res += f"<a href='tg://user?id={participant_id}'>{escape_html(name)}</a> — {status}<br>\n"
                                 else:
-                                    res += f"{name} — {status}<br>\n"
+                                    res += f"{escape_html(name)} — {status}<br>\n"
                             if res[-1] == '\n':
                                 res = res[:-1]
 

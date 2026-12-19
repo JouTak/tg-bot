@@ -56,26 +56,23 @@ def _extract_counts(card: dict) -> Tuple[int, int]:
     return int(comments or 0), int(atts or 0)
 
 def _get_list_attachments(board_id, stack_id, card_id):
-    try:
-        attachs = requests.get(
-                                f"{BASE_URL}/boards/{board_id}/stacks/{stack_id}/cards/{card_id}/attachments?details=true",
-                                headers=HEADERS,
-                                auth=HTTPBasicAuth(USERNAME, PASSWORD),
-                                timeout=(10, 30)
-                            )
-        attachs.raise_for_status()
-        attachments = attachs.json()
-        attachments_data = [
-                {
-                    'file_id': attachment.get('extendedData', {}).get('fileid'),
-                    'path': attachment.get('extendedData', {}).get('path')
-                }
-                for attachment in attachments
-                ]
+    attachs = requests.get(
+                            f"{BASE_URL}/boards/{board_id}/stacks/{stack_id}/cards/{card_id}/attachments?details=true",
+                            headers=HEADERS,
+                            auth=HTTPBasicAuth(USERNAME, PASSWORD),
+                            timeout=(10, 30)
+                        )
+    attachs.raise_for_status()
+    attachments = attachs.json()
+    attachments_data = [
+            {
+                'file_id': attachment.get('extendedData', {}).get('fileid'),
+                'path': attachment.get('extendedData', {}).get('path')
+            }
+            for attachment in attachments
+            ]
 
-        return attachments_data or None
-    except Exception as exc:
-        return None
+    return attachments_data or None
 
 def _parse_due_utc_naive(value: Any, card_id: Optional[int] = None) -> Optional[datetime]:
     """
@@ -250,21 +247,19 @@ def get_url_attachment(path):
     return None
 
 def get_comments(card_id):
-    try:
-        comm = requests.get(f"{OCS_BASE_URL}/deck/api/v1/cards/{card_id}/comments?format=json", headers=HEADERS, auth=HTTPBasicAuth(USERNAME, PASSWORD), timeout=(10, 30))
-        comm.raise_for_status()
-        comments = comm.json().get('ocs', {}).get('data', {})
-        result = [
-            {
-                'comment_id': comment.get('id'),
-                'author': comment.get('actorDisplayName'),
-                'message': comment.get('message')
-            }
-            for comment in comments
-        ]
-        return result or None
-    except Exception as exc:
-        return None
+    comm = requests.get(f"{OCS_BASE_URL}/deck/api/v1/cards/{card_id}/comments?format=json", headers=HEADERS, auth=HTTPBasicAuth(USERNAME, PASSWORD), timeout=(10, 30))
+    comm.raise_for_status()
+    comments = comm.json().get('ocs', {}).get('data', {})
+    result = [
+        {
+            'comment_id': comment.get('id'),
+            'author': comment.get('actorDisplayName'),
+            'message': comment.get('message')
+        }
+        for comment in comments
+    ]
+    return result or None
+
 
 
 def get_board_title(board_id):
