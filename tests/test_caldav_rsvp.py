@@ -282,5 +282,30 @@ class CalDavRsvpRequestTests(unittest.TestCase):
         self.assertEqual(client.request.call_count, 2)
 
 
+class CalDavCallbackTests(unittest.TestCase):
+    def test_acknowledge_before_scheduling_and_do_not_show_unconfirmed_success(self):
+        from source import callbacks
+
+        call = Mock(data='c_ACCEPTED_sync-event_1798138800_2')
+        button = Mock(callback_data=call.data)
+        call.message.reply_markup.keyboard = [[button]]
+        with patch.object(callbacks, 'get_email_by_tg_id', return_value='user@example.com'), \
+                patch.object(callbacks, 'get_auth_login_by_tg_id', return_value='user'), \
+                patch.object(callbacks.bot, 'answer_callback_query') as ack, \
+                patch.object(callbacks._rsvp_worker, 'submit') as submit:
+            callbacks.handle_rsvp(call)
+            ack.assert_called_once()
+            submit.assert_called_once_with(callbacks._finish_rsvp, call, 'sync-event',
+                                           'user@example.com', 'ACCEPTED', '1798138800', 2)
+            with patch.object(callbacks, 'update_event_partstat', return_value=False), \
+                    patch.object(callbacks, 'msg_design_from_button', return_value=('event', 'NEEDS-ACTION')), \
+                    patch.object(callbacks, 'edit_message_limited') as edit:
+                fn, *args = submit.call_args.args
+                fn(*args)
+                self.assertIsNone(button.style)
+                self.assertIn('Не удалось подтвердить', edit.call_args.kwargs['text'])
+                ack.assert_called_once()
+
+
 if __name__ == '__main__':
     unittest.main()

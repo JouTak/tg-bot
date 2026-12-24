@@ -1,7 +1,11 @@
+from concurrent.futures import ThreadPoolExecutor
+
 import requests
 from requests.auth import HTTPBasicAuth
+from telebot.apihelper import ApiTelegramException
 from telebot.types import InlineKeyboardMarkup, InlineKeyboardButton
 from source.connections.bot_factory import bot
+from source.app_logging import logger
 from source.db.repos.users import (
     NEXTCLOUD_FIELD_MISSING, get_token, save_login_to_db_with_token,
     get_auth_login_by_tg_id, get_email_by_tg_id,
@@ -104,8 +108,13 @@ def check_login(call):
         bot.answer_callback_query(call.id, "Произошла ошибка или срок действия ссылки истек.", show_alert=True)
 
 
+# Nextcloud fans out each reply to the other attendees. Concurrent updates
+# can overwrite each other while the organizer's copy is still being saved.
+_rsvp_worker = ThreadPoolExecutor(max_workers=1, thread_name_prefix='caldav-rsvp')
+
+
 @bot.callback_query_handler(func=lambda call: call.data.startswith('c_'))
-def handle_cal(call):
+def handle_rsvp(call):
     parts = call.data.split('_', 4)
     if len(parts) < 5:
         return
@@ -134,23 +143,34 @@ def handle_cal(call):
         )
         return
 
-    success = update_event_partstat(short_id, user_email, action, occurrence)
+    try:
+        bot.answer_callback_query(call.id, "Проверяю ответ…")
+    except ApiTelegramException as exc:
+        if 'query is too old' not in exc.description:
+            raise
+    _rsvp_worker.submit(_finish_rsvp, call, short_id, user_email, action, occurrence, msg_type)
 
-    if success:
-        status_ru = {"ACCEPTED": "✅ Принято", "DECLINED": "❌ Отклонено", "TENTATIVE": "❓ Под вопросом"}
+
+def _finish_rsvp(call, short_id, user_email, action, occurrence, msg_type):
+    try:
+        success = update_event_partstat(short_id, user_email, action, occurrence)
         res, stat = msg_design_from_button(short_id, call.from_user.id, msg_type, occurrence)
-        if not res or stat != action:
-            bot.answer_callback_query(call.id, "Не удалось обновить список участников. Нажмите 🔄.", show_alert=True)
+        if not res:
+            send_message_limited(call.message.chat.id, "Не удалось обновить список участников. Нажмите 🔄.")
             return
+        if not success or stat != action:
+            res = "⚠️ Не удалось подтвердить ответ у организатора. Проверьте статус и повторите попытку.<br>\n" + res
+            if stat == action:
+                stat = None
         markup = call.message.reply_markup
         for row in markup.keyboard:
             for button in row:
                 btn_parts = button.callback_data.split('_')
                 btn_action = btn_parts[1]
 
-                if btn_action == action and action == "ACCEPTED":
+                if btn_action == stat and stat == "ACCEPTED":
                     button.style = "success"
-                elif btn_action == action and action == "DECLINED":
+                elif btn_action == stat and stat == "DECLINED":
                     button.style = "danger"
                 else:
                     button.style = None
@@ -161,9 +181,8 @@ def handle_cal(call):
             text=res,
             reply_markup=markup
         )
-        bot.answer_callback_query(call.id, f"Ваш статус изменен на: {status_ru.get(action)}")
-    else:
-        bot.answer_callback_query(call.id, "Не удалось подтвердить ответ у организатора. Нажмите 🔄 и проверьте статус.", show_alert=True)
+    except Exception:
+        logger.exception(f"CALDAV: ошибка обработки RSVP {short_id}")
 
 @bot.callback_query_handler(func=lambda call: call.data.startswith('update_'))
 def handle_cal(call):
@@ -175,9 +194,9 @@ def handle_cal(call):
     occurrence = parts[2] if len(parts) == 4 else None
     msg_type = int(parts[-1])
 
+    bot.answer_callback_query(call.id, "Обновляю список участников…")
     res, stat = msg_design_from_button(short_id, call.from_user.id, msg_type, occurrence)
     if not res:
-        bot.answer_callback_query(call.id, "Событие не найдено.", show_alert=True)
         return
 
     markup = call.message.reply_markup
@@ -199,4 +218,3 @@ def handle_cal(call):
             text=res,
             reply_markup=markup
         )
-        bot.answer_callback_query(call.id, "Обновлено")
