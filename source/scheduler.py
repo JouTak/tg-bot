@@ -8,7 +8,7 @@ from telebot.types import InlineKeyboardMarkup, InlineKeyboardButton
 from source.config import POLL_INTERVAL, EXCLUDED_CARD_IDS, ARCHIVE_AFTER_DAYS
 from source.connections.sender import send_message_limited
 from source.connections.nextcloud_api import fetch_all_tasks, in_done_stack, archive_card, get_url_attachment
-from source.db.repos.users import get_user_map, get_timezone
+from source.db.repos.users import get_user_map, get_timezone, get_tg_id_by_login
 from source.db.repos.tasks import (
     get_saved_tasks, save_task_to_db, update_task_in_db,
     get_task_assignees, save_task_assignee, delete_task_assignee,
@@ -32,6 +32,16 @@ def format_to_timezone(dt: datetime, tz) -> str:
         dt = dt.replace(tzinfo=timezone.utc)
 
     return dt.astimezone(tz).strftime("%y-%m-%d %H:%M")
+
+def change_ping_on_tg(text):
+    find_swap = re.findall(r'(?<!\w)@([a-zA-Z0-9_]+)', text)
+    mapping = dict()
+    for cloud_user in find_swap:
+        tg_id = get_tg_id_by_login(cloud_user)
+        if tg_id is not None:
+            mapping[cloud_user] = f"<a href='tg://user?id={tg_id}'>{cloud_user}</a>"
+    return re.sub(r'(?<!\w)@([a-zA-Z0-9_]+)', lambda match: mapping.get(match.group(1), match.group(0)), text)
+
 
 def change_description(old_description, new_description):
     """
@@ -238,7 +248,7 @@ def poll_new_tasks():
                                 save_task_attachment(card_id, file_id)
 
                             url_text = ' | '.join(url_attachment)
-
+                        comment_text = ''
                         if inc_comments != 0:
                             comments_data = item.get('comments_data') or []
                             id_to_info_map = {comm['comment_id']: {'author': comm['author'], 'message': comm['message']} for comm in comments_data}
@@ -262,10 +272,11 @@ def poll_new_tasks():
 
                         kb = InlineKeyboardMarkup()
                         kb.add(InlineKeyboardButton(text="Открыть на клауде", url=card_url(item["board_id"], card_id)))
+                        new_comment_text = change_ping_on_tg(comment_text)
                         if inc_comments > 0:
                             send_log(
                                 "💬 Новые комментарии:" + "<br>\n"
-                                                          f"{inc_comments} в «{sanitize(item['title'])}»<br>\n{comment_text}",
+                                                          f"{inc_comments} в «{sanitize(item['title'])}»<br>\n{new_comment_text}",
                                 board_id=item['board_id'],
                                 tag_ids=item.get('tag_ids', []),
                                 reply_markup=kb,
@@ -369,11 +380,12 @@ def poll_new_tasks():
                                 f"Due: {duedat_str}<br>\n"
                                 f"Description: <br>\n<blockquote expandable>{user_block_q(item['description']) or '—'}</blockquote>"
                             )
+                            user_msg_new = change_ping_on_tg(user_msg)
                             kb.add(
                                 InlineKeyboardButton(text="Открыть на клауде", url=card_url(item["board_id"], card_id)))
                             send_message_limited(
                                 tg_id,
-                                user_msg,
+                                user_msg_new,
                                 reply_markup=kb,
                             )
 
@@ -382,12 +394,12 @@ def poll_new_tasks():
                     kb = InlineKeyboardMarkup()
                     kb.add(InlineKeyboardButton(text="Открыть на клауде", url=card_url(item["board_id"], card_id)))
                     send_log(
-                        f"🆕 <b>Новая задача</b>: {sanitize(item['title'])}<br>\n"
+                        change_ping_on_tg(f"🆕 <b>Новая задача</b>: {sanitize(item['title'])}<br>\n"
                         f"Labels: {''.join(f'[{_to_hashtag(lab)}]' for lab in item['labels']) or '—'}<br>\n"
                         f"Board: {sanitize(item['board_title'])}<br>\n"
                         f"Column: {sanitize(item['stack_title'])}<br>\n"
                         f"Due: {item['duedate'] or '—'}<br>\n"
-                        f"Description: <br>\n<blockquote expandable>{user_block_q(item['description']) or '—'}</blockquote>",
+                        f"Description: <br>\n<blockquote expandable>{user_block_q(item['description']) or '—'}</blockquote>"),
                         board_id=item['board_id'],
                         tag_ids=item.get('tag_ids', []),
                         reply_markup=kb,
@@ -432,8 +444,9 @@ def poll_new_tasks():
                             else:
                                 nd = str(nd)
                             changes[i] = f"Due: <code>{code_text(od or '—')}</code> → <code>{code_text(nd or '—')}</code>"
+                    new_changes = change_ping_on_tg(f"✏️ <b>Изменения в карточке</b> «{sanitize(item['title'])}»:<br>\n" + "<br>\n".join(changes))
                     send_log(
-                        f"✏️ <b>Изменения в карточке</b> «{sanitize(item['title'])}»:<br>\n" + "<br>\n".join(changes),
+                        new_changes,
                         board_id=item['board_id'],
                         tag_ids=item.get('tag_ids', []),
                         reply_markup=kb,
