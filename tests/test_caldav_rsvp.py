@@ -63,6 +63,21 @@ END:VCALENDAR\r
 """,
 )
 
+DUPLICATE_ATTENDEE_ICS = b"""BEGIN:VCALENDAR\r
+VERSION:2.0\r
+PRODID:-//JouTak test//EN\r
+BEGIN:VEVENT\r
+UID:sync-event\r
+RECURRENCE-ID;TZID=Europe/Moscow:20261029T220000\r
+DTSTART;TZID=Europe/Moscow:20261029T220000\r
+DTEND;TZID=Europe/Moscow:20261029T230000\r
+ORGANIZER:mailto:calendar@example.com\r
+ATTENDEE;CN=Person;PARTSTAT=NEEDS-ACTION;RSVP=TRUE:mailto:Person@example.com\r
+ATTENDEE;CN=Person;PARTSTAT=ACCEPTED:mailto:person@example.com\r
+END:VEVENT\r
+END:VCALENDAR\r
+"""
+
 
 class CalDavRsvpSelectionTests(unittest.TestCase):
     def test_generated_occurrence_updates_master_without_adding_exception(self):
@@ -100,16 +115,47 @@ class CalDavRsvpSelectionTests(unittest.TestCase):
         self.assertEqual(scope, 'occurrence')
         self.assertIs(component, exceptions[0])
 
+    def test_duplicate_attendee_prefers_answer_and_updates_every_copy(self):
+        stored = Calendar.from_ical(DUPLICATE_ATTENDEE_ICS)
+        component = stored.walk('VEVENT')[0]
+
+        self.assertEqual(
+            attendee_status(component, 'person@example.com'), 'ACCEPTED'
+        )
+        participants = nc_calendar.get_all_participants(component)
+        matching_participants = [
+            participant for participant in participants
+            if participant['email'] == 'person@example.com'
+        ]
+        self.assertEqual(len(matching_participants), 1)
+        self.assertEqual(matching_participants[0]['status'], 'ACCEPTED')
+
+        self.assertTrue(set_attendee_partstat(
+            component, 'person@example.com', 'DECLINED'
+        ))
+        matching = [
+            attendee for attendee in component.get('ATTENDEE')
+            if str(attendee).lower().removeprefix('mailto:')
+            == 'person@example.com'
+        ]
+        self.assertEqual(len(matching), 2)
+        self.assertEqual(
+            [str(attendee.params['PARTSTAT']) for attendee in matching],
+            ['DECLINED', 'DECLINED'],
+        )
+
 
 class CalDavRsvpRequestTests(unittest.TestCase):
-    def _configure_client(self, dav_client_cls, get_credentials, etag):
+    def _configure_client(
+            self, dav_client_cls, get_credentials, etag,
+            expanded_ics=EXPANDED_ICS, raw_ics=MASTER_ICS):
         get_credentials.return_value = ('user', 'token')
 
         expanded_event = Mock()
-        expanded_event.icalendar_instance = Calendar.from_ical(EXPANDED_ICS)
+        expanded_event.icalendar_instance = Calendar.from_ical(expanded_ics)
 
         raw_event = Mock()
-        raw_event.icalendar_instance = Calendar.from_ical(MASTER_ICS)
+        raw_event.icalendar_instance = Calendar.from_ical(raw_ics)
         raw_event.get_property.return_value = etag
         raw_event.url = 'https://example.invalid/calendars/user/sync.ics'
 
@@ -121,6 +167,7 @@ class CalDavRsvpRequestTests(unittest.TestCase):
 
         principal = Mock()
         principal.calendars.return_value = [calendar]
+        principal.calendar_user_address_set.return_value = ['mailto:calendar@example.com']
         client = Mock()
         client.principal.return_value = principal
         dav_client_cls.return_value = client
@@ -139,7 +186,7 @@ class CalDavRsvpRequestTests(unittest.TestCase):
             'sync-event', 'user@example.com', 'ACCEPTED'
         ))
 
-        calendar.search.assert_called_once()
+        self.assertEqual(calendar.search.call_count, 2)
         raw_event.get_property.assert_called_once()
         etag_property = raw_event.get_property.call_args.args[0]
         self.assertIsInstance(etag_property, nc_calendar.dav.GetEtag)
@@ -172,6 +219,67 @@ class CalDavRsvpRequestTests(unittest.TestCase):
 
         client.put.assert_called_once()
         client.request.assert_called_once_with(raw_event.url, 'GET')
+
+    @patch.object(nc_calendar, 'get_user_credentials_from_db')
+    @patch.object(nc_calendar, 'DAVClient')
+    def test_existing_duplicate_answer_does_not_trigger_another_put(
+            self, dav_client_cls, get_credentials):
+        client, _, _ = self._configure_client(
+            dav_client_cls,
+            get_credentials,
+            '"etag-from-report"',
+            expanded_ics=DUPLICATE_ATTENDEE_ICS,
+            raw_ics=DUPLICATE_ATTENDEE_ICS,
+        )
+
+        self.assertTrue(nc_calendar.update_event_partstat(
+            'sync-event', 'person@example.com', 'ACCEPTED'
+        ))
+
+        client.put.assert_not_called()
+
+    @patch.object(nc_calendar, 'get_user_credentials_from_db')
+    @patch.object(nc_calendar, 'DAVClient')
+    def test_cancelled_tail_and_retry_of_lost_reply(self, dav_client_cls, get_credentials):
+        stored = Calendar.from_ical(EXCEPTION_ICS)
+        active = stored.walk('VEVENT')[1]
+        active.add('status', 'CONFIRMED')
+        cancelled = Calendar.from_ical(EXPANDED_ICS).walk('VEVENT')[0]
+        cancelled.add('status', 'CANCELLED')
+        stored.add_component(cancelled)
+        expanded = EXPANDED_ICS.replace(b'20261029', b'20261105')
+        client, calendar, event = self._configure_client(
+            dav_client_cls, get_credentials, '"old"', expanded, stored.to_ical()
+        )
+        client.put.return_value.status = 204
+        pending = Mock(icalendar_instance=Calendar.from_ical(stored.to_ical()))
+        set_attendee_partstat(event.icalendar_instance.walk('VEVENT')[1], 'user@example.com', 'ACCEPTED')
+        event.get_property.side_effect = ['"old"', '"fresh"']
+        calendar.search.side_effect = [[event], [pending], [event], [event]]
+        key = nc_calendar.occurrence_key(active)
+        self.assertTrue(nc_calendar.update_event_partstat('sync-event', 'user@example.com', 'ACCEPTED', key))
+        silent, reply = client.put.call_args_list
+        self.assertEqual(silent.args[2]['Schedule-Reply'], 'F')
+        self.assertEqual(silent.args[2]['If-Match'], '"old"')
+        self.assertNotIn('Schedule-Reply', reply.args[2])
+        self.assertEqual(reply.args[2]['If-Match'], '"fresh"')
+        master, other, target = Calendar.from_ical(reply.args[1]).walk('VEVENT')
+        self.assertEqual(other['STATUS'], 'CANCELLED')
+        self.assertEqual(nc_calendar.occurrence_key(target), key)
+        self.assertEqual([attendee_status(e, 'user@example.com') for e in (master, other, target)],
+                         ['NEEDS-ACTION', 'NEEDS-ACTION', 'ACCEPTED'])
+
+    @patch.object(nc_calendar, 'sleep')
+    @patch.object(nc_calendar, 'get_user_credentials_from_db')
+    @patch.object(nc_calendar, 'DAVClient')
+    def test_204_without_organizer_confirmation_fails(self, dav_client_cls, get_credentials, _sleep):
+        client, calendar, event = self._configure_client(dav_client_cls, get_credentials, '"etag"')
+        calendar.search.side_effect = [[event], [Mock(icalendar_instance=Calendar.from_ical(MASTER_ICS))]]
+        client.put.return_value.status = 204
+        client.request.return_value = Mock(status=200, raw=MASTER_ICS)
+        self.assertFalse(nc_calendar.update_event_partstat('sync-event', 'user@example.com', 'ACCEPTED'))
+        client.put.assert_called_once()
+        self.assertEqual(client.request.call_count, 2)
 
 
 if __name__ == '__main__':

@@ -112,13 +112,9 @@ def handle_cal(call):
 
     action = parts[1]  # ACCEPTED, DECLINED, TENTATIVE
     short_id = parts[2]
-    status = parts[3]  # ACCEPTED, DECLINED, TENTATIVE
+    # Older buttons used this field for the previous PARTSTAT.
+    occurrence = None if parts[3] in ('ACCEPTED', 'DECLINED', 'TENTATIVE', 'NEEDS-ACTION') else parts[3]
     msg_type = int(parts[4]) # 1 2
-
-    res = ''
-
-    if action == status:
-        return
 
     if not short_id:
         return
@@ -138,10 +134,14 @@ def handle_cal(call):
         )
         return
 
-    success = update_event_partstat(short_id, user_email, action)
+    success = update_event_partstat(short_id, user_email, action, occurrence)
 
     if success:
         status_ru = {"ACCEPTED": "✅ Принято", "DECLINED": "❌ Отклонено", "TENTATIVE": "❓ Под вопросом"}
+        res, stat = msg_design_from_button(short_id, call.from_user.id, msg_type, occurrence)
+        if not res or stat != action:
+            bot.answer_callback_query(call.id, "Не удалось обновить список участников. Нажмите 🔄.", show_alert=True)
+            return
         markup = call.message.reply_markup
         for row in markup.keyboard:
             for button in row:
@@ -155,13 +155,6 @@ def handle_cal(call):
                 else:
                     button.style = None
 
-                if btn_parts[0] == 'c':
-                    button.callback_data = f"c_{btn_action}_{short_id}_{action}_{msg_type}"
-                else:
-                    button.callback_data = f"update_{short_id}_{msg_type}"
-
-        res, stat = msg_design_from_button(short_id, call.from_user.id, msg_type)
-        if res is None: res = call.message.text
         edit_message_limited(
             chat_id=call.message.chat.id,
             message_id=call.message.message_id,
@@ -170,22 +163,21 @@ def handle_cal(call):
         )
         bot.answer_callback_query(call.id, f"Ваш статус изменен на: {status_ru.get(action)}")
     else:
-        bot.answer_callback_query(call.id, "Произошла ошибка при обновлении статуса в календаре.", show_alert=True)
-
-    bot.answer_callback_query(call.id)
+        bot.answer_callback_query(call.id, "Не удалось подтвердить ответ у организатора. Нажмите 🔄 и проверьте статус.", show_alert=True)
 
 @bot.callback_query_handler(func=lambda call: call.data.startswith('update_'))
 def handle_cal(call):
-    parts = call.data.split('_', 2)
-    if len(parts) < 3:
+    parts = call.data.split('_', 3)
+    if len(parts) not in (3, 4):
         return
 
     short_id = parts[1]
-    msg_type = int(parts[2]) # 1 2
+    occurrence = parts[2] if len(parts) == 4 else None
+    msg_type = int(parts[-1])
 
-    res, stat = msg_design_from_button(short_id, call.from_user.id, msg_type)
-
-    if not short_id:
+    res, stat = msg_design_from_button(short_id, call.from_user.id, msg_type, occurrence)
+    if not res:
+        bot.answer_callback_query(call.id, "Событие не найдено.", show_alert=True)
         return
 
     markup = call.message.reply_markup
@@ -200,13 +192,6 @@ def handle_cal(call):
                 button.style = "danger"
             else:
                 button.style = None
-            if btn_parts[0] == 'c':
-                button.callback_data = f"c_{btn_action}_{short_id}_{stat}_{msg_type}"
-            else:
-                button.callback_data = call.data
-
-
-        if res == '': res = call.message.text
 
         edit_message_limited(
             chat_id=call.message.chat.id,
@@ -215,5 +200,3 @@ def handle_cal(call):
             reply_markup=markup
         )
         bot.answer_callback_query(call.id, "Обновлено")
-
-    bot.answer_callback_query(call.id)

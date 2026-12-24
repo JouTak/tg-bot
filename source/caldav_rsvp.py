@@ -63,6 +63,34 @@ def select_response_component(ical, event_uid, recurrence_id=None):
     return None, None
 
 
+def occurrence_key(component):
+    recurrence_id = component.get('RECURRENCE-ID')
+    if recurrence_id is None:
+        return '-'
+    kind, value = _ical_value_key(recurrence_id)
+    if kind == 'datetime':
+        return str(int(value.timestamp()))
+    return value.isoformat()
+
+
+def prepare_rsvp(ical, component):
+    # Sabre 4.5.6 uses the last STATUS for the entire series when deciding
+    # whether to send REPLY. Keep cancelled exceptions, but not at the end.
+    events = ical.walk('VEVENT')
+    master = next((e for e in events if 'RECURRENCE-ID' not in e), None)
+    if any(str(e.get('STATUS', '')).upper() == 'CANCELLED'
+           for e in (master, component) if e is not None):
+        return False
+    last_status = next((str(e['STATUS']).upper() for e in reversed(events) if 'STATUS' in e), None)
+    if last_status == 'CANCELLED':
+        active = component if 'STATUS' in component else master
+        if active is None or 'STATUS' not in active:
+            return False
+        ical.subcomponents.remove(active)
+        ical.subcomponents.append(active)
+    return True
+
+
 def attendee_status(component, user_email: str):
     if component is None:
         return None
@@ -72,11 +100,21 @@ def attendee_status(component, user_email: str):
     if not isinstance(attendees, list):
         attendees = [attendees]
     normalized_email = user_email.strip().lower()
+    matching_statuses = []
     for attendee in attendees:
         email = str(attendee).strip().lower().removeprefix('mailto:')
         if email == normalized_email:
-            return str(attendee.params.get('PARTSTAT', 'NEEDS-ACTION')).upper()
-    return None
+            matching_statuses.append(
+                str(attendee.params.get('PARTSTAT', 'NEEDS-ACTION')).upper()
+            )
+    if not matching_statuses:
+        return None
+
+    answered = [
+        status for status in matching_statuses
+        if status != 'NEEDS-ACTION'
+    ]
+    return answered[-1] if answered else matching_statuses[-1]
 
 
 def set_attendee_partstat(component, user_email: str, new_status: str) -> bool:
@@ -86,9 +124,10 @@ def set_attendee_partstat(component, user_email: str, new_status: str) -> bool:
     if not isinstance(attendees, list):
         attendees = [attendees]
     normalized_email = user_email.strip().lower()
+    updated = False
     for attendee in attendees:
         email = str(attendee).strip().lower().removeprefix('mailto:')
         if email == normalized_email:
             attendee.params['PARTSTAT'] = vText(new_status)
-            return True
-    return False
+            updated = True
+    return updated

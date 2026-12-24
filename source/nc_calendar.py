@@ -10,7 +10,10 @@ from source.db.repos.users import (
 from source.app_logging import logger
 from source.caldav_rsvp import (
     attendee_status as _attendee_status,
+    find_event_component,
     localize_ical_property as _localize_ical_property,
+    occurrence_key,
+    prepare_rsvp,
     select_response_component,
     set_attendee_partstat,
 )
@@ -73,7 +76,7 @@ WEEKDAY_RU = {
     None: " ОПРЕДЕЛЕННЫЙ ДЕНЬ"
 }
 
-def msg_design_from_button(uid: str, teg_id: int, type_msg: int):
+def msg_design_from_button(uid: str, teg_id: int, type_msg: int, occurrence=None):
     tz_user = get_timezone(teg_id)
     start, end = _local_window(tz_user, 7)
     client = DAVClient(WEB_CALDAV_URL, username=CALDAV_USERNAME, password=CALDAV_PASSWORD)
@@ -87,6 +90,8 @@ def msg_design_from_button(uid: str, teg_id: int, type_msg: int):
                 cal = Calendar.from_ical(event.data)
                 for component in cal.walk():
                     if component.name == "VEVENT" and uid == str(component.get("uid")):
+                        if occurrence and occurrence_key(component) != occurrence:
+                            continue
                         if component.get("dtstart") is None:
                             continue
                         summary = str(component.get("summary", "Без названия"))
@@ -158,6 +163,7 @@ def msg_design_from_button(uid: str, teg_id: int, type_msg: int):
         except Exception as e:
             logger.error(f"CALDAV: {e}")
             return None, None
+    return None, None
 
 
 def cleanup_uid(target_uid: str):
@@ -310,7 +316,7 @@ def get_all_participants(component):
         for a in attendees:
             email = str(a).lower().replace("mailto:", "")
             name = str(a.params.get("CN", email))
-            status = str(a.params.get("PARTSTAT", "NEEDS-ACTION"))
+            status = _attendee_status(component, email)
             if not any(p['email'] == email for p in participants):
                 participants.append({
                     "email": email,
@@ -362,6 +368,7 @@ def get_calendar(teg_id, cooldown=6, all_events=False):
                             continue
 
                         short_url = event_uid
+                        occurrence = occurrence_key(component)
 
                         start_dt_str = _format_event_time(start_dt)
                         end_dt_str = _format_event_time(end_dt)
@@ -427,13 +434,13 @@ def get_calendar(teg_id, cooldown=6, all_events=False):
                                         maybe = "success" if user['status'] == "TENTATIVE" else None
 
                                         btn_accept = InlineKeyboardButton("Принять", style = accept,
-                                                                          callback_data=f"c_ACCEPTED_{short_url}_{user['status']}_1")
+                                                                          callback_data=f"c_ACCEPTED_{short_url}_{occurrence}_1")
                                         btn_decline = InlineKeyboardButton("Отклонить", style = decline,
-                                                                           callback_data=f"c_DECLINED_{short_url}_{user['status']}_1")
+                                                                           callback_data=f"c_DECLINED_{short_url}_{occurrence}_1")
                                         btn_maybe = InlineKeyboardButton("Под вопросом", style = maybe,
-                                                                         callback_data=f"c_TENTATIVE_{short_url}_{user['status']}_1")
+                                                                         callback_data=f"c_TENTATIVE_{short_url}_{occurrence}_1")
                                         btn_update = InlineKeyboardButton("🔄",
-                                                                          callback_data=f"update_{short_url}_1")
+                                                                          callback_data=f"update_{short_url}_{occurrence}_1")
                                         if user['role'] != "ORGANIZER":
                                             markup.row(btn_accept, btn_update, btn_decline)
                                         else:
@@ -464,7 +471,36 @@ def get_calendar(teg_id, cooldown=6, all_events=False):
     return final_result
 
 
-def update_event_partstat(event_uid: str, user_email: str, new_status: str) -> bool:
+def _organizer_status(event_uid, component, email, expected=None):
+    client = DAVClient(WEB_CALDAV_URL, username=CALDAV_USERNAME, password=CALDAV_PASSWORD)
+    principal = client.principal()
+    organizer = str(component.get('ORGANIZER', '')).lower()
+    if organizer not in {str(address).lower() for address in principal.calendar_user_address_set()}:
+        return None
+
+    for calendar in principal.calendars():
+        if '_shared_by_' in str(calendar.url):
+            continue
+        for event in calendar.search(event=True, uid=event_uid):
+            ical = event.icalendar_instance
+            for attempt in range(3):
+                current = find_event_component(ical, event_uid, component.get('RECURRENCE-ID'))
+                if current is None or str(current.get('ORGANIZER', '')).lower() != organizer:
+                    break
+                if str(current.get('STATUS', '')).upper() == 'CANCELLED':
+                    return None
+                status = _attendee_status(current, email)
+                if expected is None or status == expected or attempt == 2:
+                    return status
+                sleep(0.5)
+                latest = client.request(event.url, 'GET')
+                if latest.status != 200:
+                    return None
+                ical = Calendar.from_ical(latest.raw)
+    return None
+
+
+def update_event_partstat(event_uid: str, user_email: str, new_status: str, occurrence=None) -> bool:
     try:
         start = datetime.now(TEAM_TZ)
         end = start + timedelta(days=6)
@@ -497,7 +533,9 @@ def update_event_partstat(event_uid: str, user_email: str, new_status: str) -> b
                 events = calendar.date_search(start=start, end=end, expand=True)
                 for event in events:
                     for component in event.icalendar_instance.walk('VEVENT'):
-                        if str(component.get('UID')) == event_uid:
+                        if (str(component.get('UID')) == event_uid
+                                and (not occurrence or occurrence_key(component) == occurrence)
+                                and component.get('STATUS') != 'CANCELLED'):
                             target_event = event
                             target_calendar = calendar
                             target_component = component
@@ -549,8 +587,44 @@ def update_event_partstat(event_uid: str, user_email: str, new_status: str) -> b
         if status is None:
             logger.error(f"Участник {user_email} не найден в событии {event_uid}")
             return False
-        if status == new_status:
-            return True
+        retry = status == new_status
+        if retry:
+            actual = _organizer_status(event_uid, component, normalized_email)
+            if actual == new_status:
+                return True
+            if (actual != 'NEEDS-ACTION' or response_scope != 'occurrence'
+                    or raw_ical.walk('VEVENT')[-1].get('STATUS') != 'CANCELLED'):
+                return False
+
+        if not prepare_rsvp(raw_ical, component):
+            logger.warning(f"CALDAV: RSVP {event_uid}: отменённое событие или серия")
+            return False
+
+        if retry:
+            # Sabre only replies to PARTSTAT changes. For an explicit retry of
+            # a lost reply, restore pending locally without notifying anyone.
+            set_attendee_partstat(component, normalized_email, 'NEEDS-ACTION')
+            reset = client.put(raw_event.url, raw_ical.to_ical(), {
+                'Content-Type': 'text/calendar; charset="utf-8"',
+                'If-Match': str(etag),
+                'Schedule-Reply': 'F',
+            })
+            if reset.status != 204:
+                return False
+            logger.info(f"CALDAV: повторная отправка RSVP {event_uid} для {occurrence_key(component)}")
+            # REPORT supplies the strong ETag even when GET returns a weak one.
+            refreshed = next((e for e in target_calendar.search(
+                event=True, uid=event_uid, props=[dav.GetEtag()]
+            ) if str(e.url) == str(raw_event.url)), None)
+            if refreshed is None:
+                return False
+            etag = refreshed.get_property(dav.GetEtag(), use_cached=True)
+            raw_ical = refreshed.icalendar_instance
+            component = find_event_component(raw_ical, event_uid, recurrence_id)
+            if (not etag or str(etag).startswith('W/')
+                    or _attendee_status(component, normalized_email) != 'NEEDS-ACTION'
+                    or not prepare_rsvp(raw_ical, component)):
+                return False
 
         if not set_attendee_partstat(component, normalized_email, new_status):
             logger.error(f"Участник {user_email} не найден в событии {event_uid}")
@@ -562,27 +636,25 @@ def update_event_partstat(event_uid: str, user_email: str, new_status: str) -> b
         }
         try:
             response = client.put(raw_event.url, raw_ical.to_ical(), headers)
-            if response.status in (201, 204):
-                logger.info(f"Статус '{new_status}' успешно обновлен для {user_email}")
-                return True
-            logger.warning(f"CALDAV: PUT RSVP {event_uid}: HTTP {response.status}")
-            if response.status not in (412, 500, 502, 503, 504):
+            saved = response.status in (201, 204)
+            if not saved:
+                logger.warning(f"CALDAV: PUT RSVP {event_uid}: HTTP {response.status}")
+            if not saved and response.status not in (412, 500, 502, 503, 504):
                 return False
         except Exception as e:
+            saved = False
             logger.warning(f"CALDAV: не удалось подтвердить PUT RSVP {event_uid}: {e}")
 
-        try:
+        if not saved:
             latest = client.request(raw_event.url, 'GET')
             if latest.status == 200:
                 latest_ical = Calendar.from_ical(latest.raw)
-                latest_component, _ = select_response_component(
-                    latest_ical, event_uid, recurrence_id
-                )
-                if _attendee_status(latest_component, normalized_email) == new_status:
-                    logger.info(f"CALDAV: RSVP {event_uid} подтвержден после ошибки PUT")
-                    return True
-        except Exception as e:
-            logger.warning(f"CALDAV: не удалось проверить RSVP {event_uid}: {e}")
+                latest_component = find_event_component(latest_ical, event_uid, component.get('RECURRENCE-ID'))
+                saved = _attendee_status(latest_component, normalized_email) == new_status
+
+        if saved and _organizer_status(event_uid, component, normalized_email, new_status) == new_status:
+            logger.info(f"CALDAV: RSVP {event_uid} {new_status} подтвержден у организатора")
+            return True
 
         logger.error(f"CALDAV: результат обновления RSVP {event_uid} не подтвержден")
         return False
@@ -718,6 +790,7 @@ def poll_events():
                             continue
 
                         event_uid = str(component.get("uid") or start_property)
+                        occurrence = occurrence_key(component)
                         summary = str(component.get("summary", "Без названия"))
                         description = str(component.get("description", "Нет описания"))
                         location = str(component.get("location", "Не указана"))
@@ -814,15 +887,15 @@ def poll_events():
                             maybe = "success" if user['status'] == "TENTATIVE" else None
                             btn_accept = InlineKeyboardButton(
                                 "Принять", style=accept,
-                                callback_data=f"c_ACCEPTED_{event_uid}_{user['status']}_2")
+                                callback_data=f"c_ACCEPTED_{event_uid}_{occurrence}_2")
                             btn_decline = InlineKeyboardButton(
                                 "Отклонить", style=decline,
-                                callback_data=f"c_DECLINED_{event_uid}_{user['status']}_2")
+                                callback_data=f"c_DECLINED_{event_uid}_{occurrence}_2")
                             btn_maybe = InlineKeyboardButton(
                                 "Под вопросом", style=maybe,
-                                callback_data=f"c_TENTATIVE_{event_uid}_{user['status']}_2")
+                                callback_data=f"c_TENTATIVE_{event_uid}_{occurrence}_2")
                             btn_update = InlineKeyboardButton(
-                                "🔄", callback_data=f"update_{event_uid}_2")
+                                "🔄", callback_data=f"update_{event_uid}_{occurrence}_2")
                             if user['role'] != "ORGANIZER":
                                 markup.row(btn_accept, btn_update, btn_decline)
                             else:
