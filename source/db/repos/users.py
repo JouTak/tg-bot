@@ -39,12 +39,26 @@ def get_login_by_tg_id(tg_id: int) -> Optional[str]:
         user = session.get(User, tg_id)
         return user.nc_login if user else None
 
-def get_tg_id_by_login(nc_login: str) -> Optional[str]:
-    """Возвращает tg_id пользователя"""
-    with get_session() as session:
-        user = session.get(User, nc_login)
-        return user.tg_id if user else None
+def update_tg_username(tg_id: int, username: Optional[str]) -> None:
+    """Обновляет Telegram username, только если он изменился."""
+    username = username.lstrip("@") if username else None
 
+    with get_session() as session:
+        user = session.get(User, tg_id)
+
+        if user and user.tg_username != username:
+            user.tg_username = username
+
+
+def get_nc_login_by_tg_username(username: str) -> Optional[str]:
+    """Возвращает Nextcloud login по Telegram username."""
+    if not username:
+        return None
+
+    with get_session() as session:
+        stmt = select(User.nc_login).where(func.lower(User.tg_username) == username.lower())
+
+        return session.execute(stmt).scalar_one_or_none()
 
 def get_auth_login_by_tg_id(tg_id: int) -> Optional[str]:
     """Возвращает сохранённый логин для аутентификации в Nextcloud."""
@@ -206,6 +220,11 @@ def get_user_map() -> Dict[str, int]:
         result = session.execute(stmt).all()
         return {row.nc_login: row.tg_id for row in result}
 
+def get_tg_username_map() -> dict:
+    with get_session() as session:
+        stmt = select(User.tg_username, User.nc_login).where(User.tg_username.isnot(None))
+
+        return {username.lower(): login for username, login in session.execute(stmt).all()}
 
 def get_users() -> List[Dict[str, str]]:
     """

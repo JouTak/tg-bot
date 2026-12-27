@@ -6,7 +6,7 @@ from source.connections.sender import send_message_limited
 from source.db.repos.users import (
     get_login_by_tg_id, get_auth_login_by_tg_id, save_login_to_db, save_login_token,
     delete_login_token, get_token, get_nc_token, get_email_by_tg_id,
-    save_timezone, clear_timezone_override, check_admin_by_tg_id
+    save_timezone, clear_timezone_override, check_admin_by_tg_id, get_tg_username_map
 )
 from source.db.repos.chats_config import (
     create_chat_config, delete_chat_config, get_chat_config,
@@ -29,27 +29,20 @@ def _parse_id_list(raw: str):
     return [int(value.strip()) for value in raw.split(",") if value.strip()]
 
 def change_ping_on_nextcloud(message):
-    text = message.text
-    find_swap = re.findall(r'(?<!\w)@([a-zA-Z0-9_]+)', text)
-    mapping = dict()
-    tg_users = dict()
-    for entity in message.entities or []:
-        if entity.type == 'text_mention':
-            username = entity.user.username
-            tg_id = entity.user.id
+    text = message.text or ""
+    if not text:
+        return text
 
-            if username:
-                tg_users[username.lower()] = tg_id
+    tg_user_map = get_tg_username_map()
+    def replace_mention(match):
+        tg_username = match.group(1)
+        cloud_login = tg_user_map.get(tg_username.lower())
+        if cloud_login is None:
+            return match.group(0)
 
-    for tg_user in find_swap:
-        tg_id = tg_users.get(tg_user.lower())
-        if tg_id is not None:
-            cloud_user = get_login_by_tg_id(tg_id)
-            if tg_user is not None:
-                mapping[tg_user] = f"@{cloud_user}"
+        return f"@{cloud_login}"
 
-    return re.sub(r'(?<!\w)@([a-zA-Z0-9_]+)', lambda match: mapping.get(match.group(1), match.group(0)), text)
-
+    return re.sub(r'(?<![\w])@([a-zA-Z0-9_]+)', replace_mention, text)
 
 @bot.message_handler(commands=['start'])
 def start_handler(message):
