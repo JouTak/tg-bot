@@ -13,14 +13,22 @@ from requests.auth import HTTPBasicAuth
 from source.app_logging import logger
 from source.config import BASE_URL, USERNAME, PASSWORD, HEADERS, POLL_INTERVAL, OCS_BASE_URL
 from source.db.repos.tasks import get_etag_count, get_task_attachments, get_task_comments
+from source.connections.sender import retry_forever
+
+def get_with_retry(url, **kwargs):
+    def request():
+        response = requests.get(url, **kwargs)
+        response.raise_for_status()
+        return response
+
+    return retry_forever(request, "NEXTCLOUD")
 
 def in_done_stack(card: dict):
     board_id = card['board_id']
     card_id = card['card_id']
     stack_id = card['stack_id']
-    all_stacks_resp = requests.get(f"{BASE_URL}/boards/{board_id}/stacks?details=true", headers=HEADERS,
+    all_stacks_resp = get_with_retry(f"{BASE_URL}/boards/{board_id}/stacks?details=true", headers=HEADERS,
                                    auth=HTTPBasicAuth(USERNAME, PASSWORD), timeout=(10, 30))
-    all_stacks_resp.raise_for_status()
     data = all_stacks_resp.json()
     if not data:
         return None
@@ -56,13 +64,12 @@ def _extract_counts(card: dict) -> Tuple[int, int]:
     return int(comments or 0), int(atts or 0)
 
 def _get_list_attachments(board_id, stack_id, card_id):
-    attachs = requests.get(
+    attachs = get_with_retry(
                             f"{BASE_URL}/boards/{board_id}/stacks/{stack_id}/cards/{card_id}/attachments?details=true",
                             headers=HEADERS,
                             auth=HTTPBasicAuth(USERNAME, PASSWORD),
                             timeout=(10, 30)
                         )
-    attachs.raise_for_status()
     attachments = attachs.json()
     attachments_data = [
             {
@@ -247,8 +254,7 @@ def get_url_attachment(path):
     return None
 
 def get_comments(card_id):
-    comm = requests.get(f"{OCS_BASE_URL}/deck/api/v1/cards/{card_id}/comments?format=json", headers=HEADERS, auth=HTTPBasicAuth(USERNAME, PASSWORD), timeout=(10, 30))
-    comm.raise_for_status()
+    comm = get_with_retry(f"{OCS_BASE_URL}/deck/api/v1/cards/{card_id}/comments?format=json", headers=HEADERS, auth=HTTPBasicAuth(USERNAME, PASSWORD), timeout=(10, 30))
     comments = comm.json().get('ocs', {}).get('data', {})
     result = [
         {
@@ -266,8 +272,7 @@ def get_board_title(board_id):
     """
     Возвращает название доски по ID.
     """
-    boards_resp = requests.get(f"{BASE_URL}/boards", headers=HEADERS, auth=HTTPBasicAuth(USERNAME, PASSWORD), timeout=(10, 30))
-    boards_resp.raise_for_status()
+    boards_resp = get_with_retry(f"{BASE_URL}/boards", headers=HEADERS, auth=HTTPBasicAuth(USERNAME, PASSWORD), timeout=(10, 30))
     boards = boards_resp.json()
     for board in boards:
         if board.get('id') == board_id:
@@ -282,8 +287,7 @@ def fetch_user_tasks(login):
     """
     logger.debug("CLOUD: получаю задачи пользователя")
     result = []
-    boards_resp = requests.get(f"{BASE_URL}/boards", headers=HEADERS, auth=HTTPBasicAuth(USERNAME, PASSWORD), timeout=(10, 30))
-    boards_resp.raise_for_status()
+    boards_resp = get_with_retry(f"{BASE_URL}/boards", headers=HEADERS, auth=HTTPBasicAuth(USERNAME, PASSWORD), timeout=(10, 30))
     boards = boards_resp.json()
 
     for board in boards:
@@ -293,13 +297,12 @@ def fetch_user_tasks(login):
         board_id = board['id']
         board_title = board['title']
 
-        stacks_resp = requests.get(
+        stacks_resp = get_with_retry(
             f"{BASE_URL}/boards/{board_id}/stacks?details=true",
             headers=HEADERS,
             auth=HTTPBasicAuth(USERNAME, PASSWORD),
             timeout=(10, 30)
         )
-        stacks_resp.raise_for_status()
         stacks = sorted(stacks_resp.json(), key=lambda s: s['order'])
 
         for idx, stack in enumerate(stacks):
@@ -308,13 +311,12 @@ def fetch_user_tasks(login):
 
             cards = stack.get('cards') or []
             if not cards:
-                sd = requests.get(
+                sd = get_with_retry(
                     f"{BASE_URL}/boards/{board_id}/stacks/{stack_id}?details=true",
                     headers=HEADERS,
                     auth=HTTPBasicAuth(USERNAME, PASSWORD),
                     timeout=(10, 30)
                 )
-                sd.raise_for_status()
                 cards = sd.json().get('cards', [])
 
             for card in cards:
@@ -359,13 +361,12 @@ def fetch_all_tasks():
         logger.debug("CLOUD: получаю все карточки")
         result = []
         try:
-            boards_resp = requests.get(
+            boards_resp = get_with_retry(
                 f"{BASE_URL}/boards",
                 headers=HEADERS,
                 auth=HTTPBasicAuth(USERNAME, PASSWORD),
                 timeout=(10, 30)
             )
-            boards_resp.raise_for_status()
             boards = boards_resp.json()
 
             for board in boards:
@@ -375,13 +376,12 @@ def fetch_all_tasks():
                 board_id = board['id']
                 board_title = board['title']
 
-                stacks_resp = requests.get(
+                stacks_resp = get_with_retry(
                     f"{BASE_URL}/boards/{board_id}/stacks?details=true",
                     headers=HEADERS,
                     auth=HTTPBasicAuth(USERNAME, PASSWORD),
                     timeout=(10, 30)
                 )
-                stacks_resp.raise_for_status()
                 stacks = sorted(stacks_resp.json(), key=lambda s: s['order'])
 
                 for idx, stack in enumerate(stacks):
@@ -390,13 +390,12 @@ def fetch_all_tasks():
 
                     cards = stack.get('cards') or []
                     if not cards:
-                        sd = requests.get(
+                        sd = get_with_retry(
                             f"{BASE_URL}/boards/{board_id}/stacks/{stack_id}?details=true",
                             headers=HEADERS,
                             auth=HTTPBasicAuth(USERNAME, PASSWORD),
                             timeout=(10, 30)
                         )
-                        sd.raise_for_status()
                         cards = sd.json().get('cards', [])
 
                     for card in cards:
