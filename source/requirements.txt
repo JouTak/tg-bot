@@ -8,3 +8,4 @@ caldav<2.0.0
 icalendar>=5.0.0,<6.0.0
 urllib3==1.26.20
 tzdata==2026.3
+mistune>=3.3.0,<4.0.0

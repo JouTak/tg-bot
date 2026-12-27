@@ -15,6 +15,32 @@ def _fmt_duration(seconds: float) -> str:
     m, s = divmod(int(round(seconds)), 60)
     return f"{m}m {s}s"
 
+def retry_forever(func, service: str, *args, **kwargs):
+    attempts = 0
+
+    while True:
+        try:
+            result = func(*args, **kwargs)
+            if attempts:
+                logger.info(f"{service}: соединение восстановлено")
+
+            return result
+
+        except (requests.exceptions.ConnectionError,
+                requests.exceptions.Timeout) as e:
+            attempts += 1
+            if attempts <= 5:
+                delay = 2 ** attempts
+            elif attempts < 10:
+                delay = 60
+            else:
+                delay = 300
+
+            logger.warning(
+                f"{service}: ошибка соединения ({attempts}): {e}. "
+                f"Повтор через {delay} секунд"
+            )
+            time.sleep(delay)
 
 class TokenBucket:
     def __init__(self, max_calls: int, period: float):
@@ -47,7 +73,9 @@ def send_message_limited(chat_id: int, text: str, **kwargs):
     kwargs.pop("parse_mode", None)
 
     try:
-        return bot.send_rich_message(
+        return retry_forever(
+            bot.send_rich_message,
+            "TELEGRAM",
             chat_id=chat_id,
             rich_message=_rich(text),
             **kwargs,
@@ -72,7 +100,9 @@ def edit_message_limited(chat_id: int, message_id: int, text: str, **kwargs):
     kwargs.pop("parse_mode", None)
 
     try:
-        return bot.edit_message_text(
+        return retry_forever(
+            bot.edit_message_text,
+            "TELEGRAM",
             chat_id=chat_id,
             message_id=message_id,
             rich_message=_rich(text),
