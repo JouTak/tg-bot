@@ -13,7 +13,7 @@ from requests.auth import HTTPBasicAuth
 from source.app_logging import logger
 from source.config import BASE_URL, USERNAME, PASSWORD, HEADERS, POLL_INTERVAL, OCS_BASE_URL
 from source.db.repos.tasks import get_etag_count, get_task_attachments, get_task_comments
-from source.connections.sender import retry_forever
+from source.connections.retry import retry_request
 
 def get_with_retry(url, **kwargs):
     def request():
@@ -21,7 +21,11 @@ def get_with_retry(url, **kwargs):
         response.raise_for_status()
         return response
 
-    return retry_forever(request, "NEXTCLOUD")
+    return retry_request(
+        request,
+        "NEXTCLOUD",
+        retry_exceptions=(requests.exceptions.ConnectionError, requests.exceptions.Timeout),
+    )
 
 def in_done_stack(card: dict):
     board_id = card['board_id']
