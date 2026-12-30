@@ -50,16 +50,6 @@ def update_tg_username(tg_id: int, username: Optional[str]) -> None:
             user.tg_username = username
 
 
-def get_nc_login_by_tg_username(username: str) -> Optional[str]:
-    """Возвращает Nextcloud login по Telegram username."""
-    if not username:
-        return None
-
-    with get_session() as session:
-        stmt = select(User.nc_login).where(func.lower(User.tg_username) == username.lower())
-
-        return session.execute(stmt).scalar_one_or_none()
-
 def get_auth_login_by_tg_id(tg_id: int) -> Optional[str]:
     """Возвращает сохранённый логин для аутентификации в Nextcloud."""
     with get_session() as session:
