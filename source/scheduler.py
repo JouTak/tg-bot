@@ -33,10 +33,16 @@ def format_to_timezone(dt: datetime, tz) -> str:
 
     return dt.astimezone(tz).strftime("%y-%m-%d %H:%M")
 
+_MENTION_RE = re.compile(r'(?<![\w])@([a-zA-Z0-9_]+)')
+_HTML_TAG_RE = re.compile(r'(<[^>]+>)')
+_SKIP_TAGS = {'a', 'code', 'pre'}
+_CODE_SPAN_RE = re.compile(r'(```[\s\S]*?```|`[^`\n]+`)')
+
+
 def change_ping_on_tg(text: str, login_map: dict = None) -> str:
     """
     Заменяет упоминания Nextcloud-пользователей
-    на Telegram-упоминания.
+    на Telegram-упоминания, не трогая HTML-теги, ссылки и код.
     Незарегистрированные пользователи остаются без изменений.
     """
     if not text:
@@ -60,7 +66,34 @@ def change_ping_on_tg(text: str, login_map: dict = None) -> str:
 
         return f'<a href="tg://user?id={tg_id}">@{cloud_login}</a>'
 
-    return re.sub(r'(?<![\w])@([a-zA-Z0-9_]+)', replace_mention, text)
+    def replace_plain_text(segment: str) -> str:
+        parts = _CODE_SPAN_RE.split(segment)
+        for idx in range(0, len(parts), 2):
+            parts[idx] = _MENTION_RE.sub(replace_mention, parts[idx])
+        return ''.join(parts)
+
+    result = []
+    skip_stack = []
+    for part in _HTML_TAG_RE.split(text):
+        if not part:
+            continue
+        if part.startswith('<') and part.endswith('>'):
+            tag_match = re.match(r'^<\s*(/?)\s*([a-zA-Z0-9]+)\b', part)
+            if tag_match:
+                is_close, tag_name = tag_match.group(1) == '/', tag_match.group(2).lower()
+                if tag_name in _SKIP_TAGS:
+                    if is_close:
+                        if tag_name in skip_stack:
+                            skip_stack.remove(tag_name)
+                    elif not part.rstrip().endswith('/>'):
+                        skip_stack.append(tag_name)
+            result.append(part)
+        elif skip_stack:
+            result.append(part)
+        else:
+            result.append(replace_plain_text(part))
+
+    return ''.join(result)
 
 
 def change_description(old_description, new_description):
