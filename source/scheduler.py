@@ -33,7 +33,7 @@ def format_to_timezone(dt: datetime, tz) -> str:
 
     return dt.astimezone(tz).strftime("%y-%m-%d %H:%M")
 
-_MENTION_RE = re.compile(r'(?<![\w])@([a-zA-Z0-9_]+)')
+_MENTION_RE = re.compile(r'(?<![\w])@([a-zA-Z0-9_](?:[a-zA-Z0-9_.-]*[a-zA-Z0-9_])?)')
 _HTML_TAG_RE = re.compile(r'(<[^>]+>)')
 _SKIP_TAGS = {'a', 'code', 'pre'}
 _CODE_SPAN_RE = re.compile(r'(```[\s\S]*?```|`[^`\n]+`)')
