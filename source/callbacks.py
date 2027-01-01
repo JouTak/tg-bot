@@ -90,7 +90,13 @@ def check_login(call):
             timezone_value = data["timezone"] if "timezone" in data else NEXTCLOUD_FIELD_MISSING
             nc_login = data.get("id", nc_auth_login)
             save_login_to_db_with_token(
-                call.from_user.id, nc_login, nc_auth_login, email, nc_token, timezone_value
+                call.from_user.id,
+                nc_login,
+                nc_auth_login,
+                email,
+                nc_token,
+                timezone_value,
+                tg_username=call.from_user.username,
             )
             edit_message_limited(call.message.chat.id,
                                  call.message.message_id,

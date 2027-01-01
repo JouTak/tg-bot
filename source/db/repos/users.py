@@ -107,7 +107,8 @@ def save_login_to_db(tg_id: int, nc_login: str) -> None:
 
 def save_login_to_db_with_token(
         tg_id: int, nc_login: str, nc_auth_login: str, email: object, nc_token: str,
-        timezone_value: object = NEXTCLOUD_FIELD_MISSING) -> None:
+        timezone_value: object = NEXTCLOUD_FIELD_MISSING,
+        tg_username: object = NEXTCLOUD_FIELD_MISSING) -> None:
     """Сохраняет или обновляет пользователя с токеном."""
     with get_session() as session:
         user = session.get(User, tg_id)
@@ -116,6 +117,8 @@ def save_login_to_db_with_token(
             session.add(user)
         user.nc_login = nc_login
         user.nc_auth_login = nc_auth_login
+        if tg_username is not NEXTCLOUD_FIELD_MISSING:
+            user.tg_username = tg_username.lstrip("@") if isinstance(tg_username, str) and tg_username else None
         normalized_email = _normalize_email(email)
         if normalized_email is not NEXTCLOUD_FIELD_MISSING:
             user.nc_email = normalized_email
