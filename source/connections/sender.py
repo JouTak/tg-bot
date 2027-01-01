@@ -6,6 +6,7 @@ from telebot.apihelper import ApiException
 from telebot.types import InputRichMessage
 
 from source.connections.bot_factory import bot
+from source.connections.retry import retry_request
 from source.app_logging import logger
 
 
@@ -14,7 +15,6 @@ def _fmt_duration(seconds: float) -> str:
     if seconds < 60: return f"{seconds:.2f} s"
     m, s = divmod(int(round(seconds)), 60)
     return f"{m}m {s}s"
-
 
 class TokenBucket:
     def __init__(self, max_calls: int, period: float):
@@ -47,7 +47,10 @@ def send_message_limited(chat_id: int, text: str, **kwargs):
     kwargs.pop("parse_mode", None)
 
     try:
-        return bot.send_rich_message(
+        return retry_request(
+            bot.send_rich_message,
+            "TELEGRAM",
+            retry_exceptions=(requests.exceptions.ConnectionError,),
             chat_id=chat_id,
             rich_message=_rich(text),
             **kwargs,
@@ -72,7 +75,10 @@ def edit_message_limited(chat_id: int, message_id: int, text: str, **kwargs):
     kwargs.pop("parse_mode", None)
 
     try:
-        return bot.edit_message_text(
+        return retry_request(
+            bot.edit_message_text,
+            "TELEGRAM",
+            retry_exceptions=(requests.exceptions.ConnectionError,),
             chat_id=chat_id,
             message_id=message_id,
             rich_message=_rich(text),
