@@ -33,6 +33,69 @@ def format_to_timezone(dt: datetime, tz) -> str:
 
     return dt.astimezone(tz).strftime("%y-%m-%d %H:%M")
 
+_MENTION_RE = re.compile(r'(?<![\w])@([a-zA-Z0-9_](?:[a-zA-Z0-9_.-]*[a-zA-Z0-9_])?)')
+_HTML_TAG_RE = re.compile(r'(<[^>]+>)')
+_SKIP_TAGS = {'a', 'code', 'pre'}
+_CODE_SPAN_RE = re.compile(r'(```[\s\S]*?```|`[^`\n]+`)')
+
+
+def change_ping_on_tg(text: str, login_map: dict = None) -> str:
+    """
+    Заменяет упоминания Nextcloud-пользователей
+    на Telegram-упоминания, не трогая HTML-теги, ссылки и код.
+    Незарегистрированные пользователи остаются без изменений.
+    """
+    if not text:
+        return text
+
+    if login_map is None:
+        login_map = get_user_map()
+
+    normalized_map = {
+        login.lower(): tg_id
+        for login, tg_id in login_map.items()
+        if login and tg_id is not None
+    }
+
+    def replace_mention(match):
+        cloud_login = match.group(1)
+        tg_id = normalized_map.get(cloud_login.lower())
+
+        if tg_id is None:
+            return match.group(0)
+
+        return f'<a href="tg://user?id={tg_id}">@{cloud_login}</a>'
+
+    def replace_plain_text(segment: str) -> str:
+        parts = _CODE_SPAN_RE.split(segment)
+        for idx in range(0, len(parts), 2):
+            parts[idx] = _MENTION_RE.sub(replace_mention, parts[idx])
+        return ''.join(parts)
+
+    result = []
+    skip_stack = []
+    for part in _HTML_TAG_RE.split(text):
+        if not part:
+            continue
+        if part.startswith('<') and part.endswith('>'):
+            tag_match = re.match(r'^<\s*(/?)\s*([a-zA-Z0-9]+)\b', part)
+            if tag_match:
+                is_close, tag_name = tag_match.group(1) == '/', tag_match.group(2).lower()
+                if tag_name in _SKIP_TAGS:
+                    if is_close:
+                        if tag_name in skip_stack:
+                            skip_stack.remove(tag_name)
+                    elif not part.rstrip().endswith('/>'):
+                        skip_stack.append(tag_name)
+            result.append(part)
+        elif skip_stack:
+            result.append(part)
+        else:
+            result.append(replace_plain_text(part))
+
+    return ''.join(result)
+
+
 def change_description(old_description, new_description):
     """
     Показывает изменённые строки описания в цитатах.
@@ -238,7 +301,7 @@ def poll_new_tasks():
                                 save_task_attachment(card_id, file_id)
 
                             url_text = ' | '.join(url_attachment)
-
+                        comment_text = ''
                         if inc_comments != 0:
                             comments_data = item.get('comments_data') or []
                             id_to_info_map = {comm['comment_id']: {'author': comm['author'], 'message': comm['message']} for comm in comments_data}
@@ -262,10 +325,11 @@ def poll_new_tasks():
 
                         kb = InlineKeyboardMarkup()
                         kb.add(InlineKeyboardButton(text="Открыть на клауде", url=card_url(item["board_id"], card_id)))
+                        new_comment_text = change_ping_on_tg(comment_text, login_map)
                         if inc_comments > 0:
                             send_log(
                                 "💬 Новые комментарии:" + "<br>\n"
-                                                          f"{inc_comments} в «{sanitize(item['title'])}»<br>\n{comment_text}",
+                                                          f"{inc_comments} в «{sanitize(item['title'])}»<br>\n{new_comment_text}",
                                 board_id=item['board_id'],
                                 tag_ids=item.get('tag_ids', []),
                                 reply_markup=kb,
@@ -369,11 +433,12 @@ def poll_new_tasks():
                                 f"Due: {duedat_str}<br>\n"
                                 f"Description: <br>\n<blockquote expandable>{user_block_q(item['description']) or '—'}</blockquote>"
                             )
+                            user_msg_new = change_ping_on_tg(user_msg, login_map)
                             kb.add(
                                 InlineKeyboardButton(text="Открыть на клауде", url=card_url(item["board_id"], card_id)))
                             send_message_limited(
                                 tg_id,
-                                user_msg,
+                                user_msg_new,
                                 reply_markup=kb,
                             )
 
@@ -382,12 +447,12 @@ def poll_new_tasks():
                     kb = InlineKeyboardMarkup()
                     kb.add(InlineKeyboardButton(text="Открыть на клауде", url=card_url(item["board_id"], card_id)))
                     send_log(
-                        f"🆕 <b>Новая задача</b>: {sanitize(item['title'])}<br>\n"
+                        change_ping_on_tg(f"🆕 <b>Новая задача</b>: {sanitize(item['title'])}<br>\n"
                         f"Labels: {''.join(f'[{_to_hashtag(lab)}]' for lab in item['labels']) or '—'}<br>\n"
                         f"Board: {sanitize(item['board_title'])}<br>\n"
                         f"Column: {sanitize(item['stack_title'])}<br>\n"
                         f"Due: {item['duedate'] or '—'}<br>\n"
-                        f"Description: <br>\n<blockquote expandable>{user_block_q(item['description']) or '—'}</blockquote>",
+                        f"Description: <br>\n<blockquote expandable>{user_block_q(item['description']) or '—'}</blockquote>", login_map),
                         board_id=item['board_id'],
                         tag_ids=item.get('tag_ids', []),
                         reply_markup=kb,
@@ -432,8 +497,9 @@ def poll_new_tasks():
                             else:
                                 nd = str(nd)
                             changes[i] = f"Due: <code>{code_text(od or '—')}</code> → <code>{code_text(nd or '—')}</code>"
+                    new_changes = change_ping_on_tg(f"✏️ <b>Изменения в карточке</b> «{sanitize(item['title'])}»:<br>\n" + "<br>\n".join(changes), login_map)
                     send_log(
-                        f"✏️ <b>Изменения в карточке</b> «{sanitize(item['title'])}»:<br>\n" + "<br>\n".join(changes),
+                        new_changes,
                         board_id=item['board_id'],
                         tag_ids=item.get('tag_ids', []),
                         reply_markup=kb,

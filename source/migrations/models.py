@@ -11,6 +11,8 @@ class User(Base):
     __tablename__ = "users"
 
     tg_id = Column(BigInteger, primary_key=True)
+    tg_username = Column(String(32), nullable=True, index=True)
+
     nc_login = Column(String(100), nullable=False)
     nc_auth_login = Column(String(255), nullable=True)
     nc_email = Column(String(255), nullable=True)

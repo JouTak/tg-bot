@@ -6,7 +6,7 @@ from source.connections.sender import send_message_limited
 from source.db.repos.users import (
     get_login_by_tg_id, get_auth_login_by_tg_id, save_login_to_db, save_login_token,
     delete_login_token, get_token, get_nc_token, get_email_by_tg_id,
-    save_timezone, clear_timezone_override, check_admin_by_tg_id
+    save_timezone, clear_timezone_override, check_admin_by_tg_id, get_tg_username_map
 )
 from source.db.repos.chats_config import (
     create_chat_config, delete_chat_config, get_chat_config,
@@ -19,7 +19,7 @@ from source.connections.nextcloud_api import fetch_user_tasks, get_board_title
 from source.config import COMMIT_HASH, WEB_APP_URL, OCS_BASE_URL, HEADERS
 
 from requests import post
-
+import re
 from source.nc_calendar import get_calendar
 from source.escaping import sanitize, deck_markdown
 from source.scheduler import format_to_timezone
@@ -27,6 +27,22 @@ from source.db.repos.users import get_timezone
 
 def _parse_id_list(raw: str):
     return [int(value.strip()) for value in raw.split(",") if value.strip()]
+
+def change_ping_on_nextcloud(message):
+    text = message.text or ""
+    if not text:
+        return text
+
+    tg_user_map = get_tg_username_map()
+    def replace_mention(match):
+        tg_username = match.group(1)
+        cloud_login = tg_user_map.get(tg_username.lower())
+        if cloud_login is None:
+            return match.group(0)
+
+        return f"@{cloud_login}"
+
+    return re.sub(r'(?<![\w])@([a-zA-Z0-9_]+)', replace_mention, text)
 
 @bot.message_handler(commands=['start'])
 def start_handler(message):
@@ -274,7 +290,8 @@ def reply_comments(message):
                 or get_login_by_tg_id(message.from_user.id))
     token = get_nc_token(message.from_user.id)
     header = {'OCS-APIRequest': 'true', 'Content-Type': 'application/json', 'Accept': 'application/json'}
-    comment = post(f"{OCS_BASE_URL}/deck/api/v1.0/cards/{card_id}/comments", headers=header, auth=(username, token), json={"message":message.text, "parentId": None})
+    message_new_text = change_ping_on_nextcloud(message)
+    comment = post(f"{OCS_BASE_URL}/deck/api/v1.0/cards/{card_id}/comments", headers=header, auth=(username, token), json={"message":message_new_text, "parentId": None})
     if comment.status_code == 404:
         return
     comment.raise_for_status()
